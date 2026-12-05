@@ -1170,6 +1170,8 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
     // Parse Styles
     const stylesFile = files.find(f => f.path.match(stylesFileRegex));
     const styleMap: { [key: string]: { formatting: TextFormatting, alignment?: 'left' | 'center' | 'right' | 'justify', backgroundColor?: string, paragraphIndentation?: IndentationMetadata, spacing?: ParagraphSpacing } } = Object.create(null);
+    // Numbering set on a paragraph style (Word's List Number / List Bullet) numbers its paragraphs
+    const styleNumPr: { [styleId: string]: Element } = Object.create(null);
 
     if (stylesFile) {
         const stylesXml = parseXmlString(stylesFile.content.toString(), { config });
@@ -1188,6 +1190,8 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
                 let spacing: ParagraphSpacing | undefined = undefined;
 
                 if (pPr) {
+                    const numPr = getDirectChildren(pPr, "w:numPr")[0];
+                    if (numPr) styleNumPr[styleId] = numPr;
                     spacing = extractSpacingFromXml(pPr);
                     const jc = jcAlignment(getFirstElementByTagName(pPr, "w:jc")?.getAttribute("w:val"));
                     if (jc) alignment = jc;
@@ -1282,13 +1286,16 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
         // its whole subtree, a text box's numbering made the paragraph around it a list item, and a
         // lookup at each level of nested text boxes took time in the square of their content.
         const pPr = getDirectChildren(pNode, "w:pPr")[0];
-        const numPr = pPr ? getDirectChildren(pPr, "w:numPr")[0] : undefined;
-        const isList = !!numPr;
 
         // Check if it's a heading
         const pStyle = pPr ? getFirstElementByTagName(pPr, "w:pStyle") : null;
         const pStyleVal = pStyle?.getAttribute("w:val");
         const isHeading = pStyleVal ? (pStyleVal.startsWith("Heading") || pStyleVal === "Title") : false;
+
+        // Without numbering of its own, a paragraph takes its style's (headings stay headings)
+        const numPr = (pPr ? getDirectChildren(pPr, "w:numPr")[0] : undefined)
+            ?? (pStyleVal && !isHeading ? styleNumPr[pStyleVal] : undefined);
+        const isList = !!numPr;
 
         // Extract Paragraph Style Properties
         const styleProps = pStyleVal && styleMap[pStyleVal] ? styleMap[pStyleVal] : { formatting: {} };
