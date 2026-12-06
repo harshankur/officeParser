@@ -2,7 +2,7 @@ import { AdmonitionMetadata, AdmonitionSyntax, AttributeListSyntax, BreakMetadat
 import { captionOf } from '../utils/figureCaptions.js';
 import { plainSummaryText, summaryLine, summaryOf } from '../utils/disclosures.js';
 import { sameQuote } from '../utils/quoteGroups.js';
-import { escapeHtml, isCssLength, isVideoId, markdownEscapeInline, markdownEscapePlain, markdownEscapeTags, markdownEscapeText, sanitizeCommentText, sanitizeCssValue, sanitizeImageUrl, sanitizeMarkdownUrl, sanitizeUrl } from '../utils/sanitize.js';
+import { escapeHtml, isCssLength, isVideoId, markdownEscapeInline, markdownEscapePlain, markdownEscapeTags, markdownEscapeText, NOTE_LINK_GUARD, noteNeedsLinkGuard, sanitizeCommentText, sanitizeCssValue, sanitizeImageUrl, sanitizeMarkdownUrl, sanitizeUrl } from '../utils/sanitize.js';
 import { isDefaultHighlight } from '../utils/colorUtils.js';
 import { cssListMarker, writtenMarkerLabel } from '../utils/listMarkers.js';
 import { isSourceComment } from '../utils/commentUtils.js';
@@ -63,9 +63,11 @@ const foldLines = (value: unknown): string => String(value ?? '').replace(/[\r\n
 /**
  * A link or image title as the `"..."` of `[text](url "title")`: on one line, with its double quotes
  * as `&quot;` and its backslashes kept (the parser decodes titles, as CommonMark does), so a quote
- * cannot end the title early and spill the rest into the URL.
+ * cannot end the title early and spill the rest into the URL. Its `[` and `]` are backslash escapes,
+ * which a title decodes: where the link around it is not read as one (its text holds a blank line), a
+ * renderer reads the title as text, and `[x](javascript:...)` in it was a link there.
  */
-const markdownTitle = (title: unknown): string => ` "${markdownEscapePlain(foldLines(title)).replace(/"/g, '&quot;')}"`;
+const markdownTitle = (title: unknown): string => ` "${markdownEscapePlain(foldLines(title)).replace(/[[\]]/g, '\\$&').replace(/"/g, '&quot;')}"`;
 
 /**
  * Blocks whose Markdown starts with a separator newline, so they stand apart even when they follow
@@ -131,64 +133,25 @@ const isBlankRun = (node: OfficeContentNode): boolean =>
 
 /** A block written in the middle of a paragraph's children: a rule, a code block or display math. */
 /**
- * Whether a link reference definition's destination, as written, would take a reader somewhere other
- * than a web or mail address or a page of the same site: one holding `&` (a character reference can spell
- * any character, and a reader decodes it in a destination), or one that, with its backslash escapes
- * decoded as a reader decodes them, has a scheme other than `http`, `https`, `mailto` or `tel`, or starts
- * a path to another host (`//host`, `\\host`, as a browser reads a backslash).
- */
-const linkDefinitionIsUnsafe = (destination: string): boolean => {
-    if (destination.includes('&')) return true;
-    let target = destination.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-    if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1);
-    target = target.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+/, '');
-    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(target)?.[1];
-    return (scheme !== undefined && !/^(?:https?|mailto|tel)$/i.test(scheme)) || /^[\\/]{2}/.test(target);
-};
-
-/**
- * Where a note's first line, as a reader reads it, could be a link reference definition to an address off
- * the allowlist (see linkDefinitionIsUnsafe), the index to put a space and `&#32;` at, which no definition
- * allows after its destination or title; else -1. The first line ends at the first `\r\n`, `\r` or `\n`.
- * Its destination is a `<...>` one, or the run of characters other than an ASCII space or control (a tab
- * is one), as CommonMark ends it; the line can be a definition when only ASCII spaces and controls follow it
- * (a title may stand on the next line) or such characters and a title (`"`, `'` or `(`). The index is before the line's
- * trailing spaces and tabs and before a backslash ending it, which are its hard break and stay one.
- * Linear in the line.
- */
-const linkDefinitionGuard = (body: string): number => {
-    let lineEnd = 0;
-    while (lineEnd < body.length && body[lineEnd] !== '\n' && body[lineEnd] !== '\r') lineEnd++;
-    let tokenEnd = 0;
-    if (body[0] === '<') {
-        tokenEnd = 1;
-        while (tokenEnd < lineEnd && body[tokenEnd] !== '>' && body[tokenEnd] !== '<') tokenEnd++;
-        if (body[tokenEnd] !== '>') return -1;
-        tokenEnd++;
-    } else {
-        while (tokenEnd < lineEnd && body.charCodeAt(tokenEnd) > 0x20 && body.charCodeAt(tokenEnd) !== 0x7f) tokenEnd++;
-    }
-    if (tokenEnd === 0) return -1;
-    // (After it, any ASCII space or control, as a reader that ends the token at `\s` takes them.)
-    let after = tokenEnd;
-    while (after < lineEnd && (body.charCodeAt(after) <= 0x20 || body.charCodeAt(after) === 0x7f)) after++;
-    const titled = after > tokenEnd && after < lineEnd && (body[after] === '"' || body[after] === '\'' || body[after] === '(');
-    if (after < lineEnd && !titled) return -1;
-    if (!linkDefinitionIsUnsafe(body.slice(0, tokenEnd))) return -1;
-    let at = lineEnd;
-    while (at > 0 && (body[at - 1] === ' ' || body[at - 1] === '\t')) at--;
-    let slashes = 0;
-    while (slashes < at && body[at - 1 - slashes] === '\\') slashes++;
-    return slashes % 2 === 1 ? at - 1 : at;
-};
-
-/**
  * `text` with each carriage return that no line feed follows written as a line feed. A reader ends a line at a
  * lone `\r` as at `\n`, but the writers that prefix or join lines (a quote's `> `, a note's indentation, a
  * heading's `<br>`) split at `\n`: the text after a lone `\r` stood outside its container, and a fence's lines
  * after one outside the fence.
  */
 const withLineFeeds = (text: string): string => text.replace(/\r(?!\n)/g, '\n');
+
+/**
+ * A link's text as Markdown, each escaped `]` that a `(` follows (`\](`) written as `&#93;`: marked 15 reads
+ * `\[x\](target)` in link text as a link of its own, inside the outer one (and marked 18 `!\[x\](target)` as a
+ * picture), whose target the document chose. The reference reads back as the same character.
+ */
+const inertLinkText = (markdown: string): string => markdown.replace(/(^|[^\\])((?:\\\\)*)\\\](?=\()/g, '$1$2&#93;');
+
+/**
+ * A formula's text written as text (math in Markdown, which a renderer without math reads as Markdown), its `](`
+ * written `]{}(`: read as Markdown, `[x](target)` in it was a link. An empty group is nothing to TeX there.
+ */
+const inertMathText = (latex: string): string => latex.replace(/\](?=\()/g, ']{}');
 
 /** HTML-escaped text with `[`, `]` and the backtick as character references: read as the same characters by HTML, and as no link or code by Markdown. */
 const markdownInertInHtml = (html: string): string => html.replace(/[[\]`]/g, ch => `&#${ch.charCodeAt(0)};`);
@@ -748,11 +711,12 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
      * that would break flow-array syntax (or isn't a string) falls back to JSON encoding.
      */
     private serializeFrontmatterArray(arr: any[]): string {
-        // An item holding `<` is JSON-encoded with it written `\u003c`, as scalars are (a tag stays text).
+        // An item holding `<`, `[` or `]` is JSON-encoded with each written as its `\u` escape, as scalars
+        // are (a tag or a link stays text).
         const items = arr.map(item =>
             (typeof item === 'string' && item.trim() === item && !/[,[\]<"]/.test(item))
                 ? item
-                : JSON.stringify(item).replace(/</g, '\\u003c')
+                : JSON.stringify(item).replace(/[<[\]]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
         );
         return `[${items.join(', ')}]`;
     }
@@ -884,9 +848,10 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             // front-matter keys. (JSON.stringify of a benign value yields the same `"..."` form as
             // before, so normal output is unchanged.)
             let fields = '';
-            // JSON-encoded, with `<` written `\u003c`: a renderer that does not know front matter shows
-            // it as text, and a tag in a title would otherwise be live there.
-            const scalar = (value: unknown) => JSON.stringify(value).replace(/[<\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+            // JSON-encoded, with `<`, `[` and `]` written as their `\u` escapes: a renderer that does not
+            // know front matter shows it as text, and a tag or a link (`[text](target)`) in a title would
+            // otherwise be live there. A YAML reader decodes the escapes in a double-quoted value.
+            const scalar = (value: unknown) => JSON.stringify(value).replace(/[<[\]\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
             if (meta.title) fields += `title: ${scalar(meta.title)}\n`;
             if (meta.author) fields += `author: ${scalar(meta.author)}\n`;
             const createdIso = this.toIsoDate(meta.created);
@@ -900,8 +865,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             if (meta.customProperties) {
                 for (const [key, val] of Object.entries(meta.customProperties)) {
                     // Strip newlines/colons from the key so it can't inject a new mapping.
-                    // A key is a name, where `<` carries no meaning: dropped rather than encoded.
-                    const safeKey = String(key).replace(/[\r\n:<]+/g, ' ').trim();
+                    // A key is a name, where `<`, `[` and `]` carry no meaning: dropped rather than encoded.
+                    const safeKey = String(key).replace(/[\r\n:<[\]]+/g, ' ').trim();
                     fields += `${safeKey}: ${Array.isArray(val) ? this.serializeFrontmatterArray(val) : scalar(val)}\n`;
                 }
             }
@@ -1068,7 +1033,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                             // URL can't break out of `](...)` or inject a script link. An advisory
                             // title follows as `"title"`, in the form the parser reads back.
                             const linkTitle = meta.title ? markdownTitle(meta.title) : '';
-                            text = `[${text}](${sanitizeMarkdownUrl(link)}${linkTitle})`;
+                            text = `[${inertLinkText(text)}](${sanitizeMarkdownUrl(link)}${linkTitle})`;
                         }
                     }
                     if (meta?.abbreviationTitle) {
@@ -1321,21 +1286,21 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     const anchors = inLine || meta?.math === 'inline' ? this.deferAnchors(meta) : '';
                     const anchorsBefore = inLine || meta?.math === 'inline' ? '' : this.anchorsBefore(meta);
                     if (meta?.math === 'block' && inLine) {
-                        const mathInline = markdownEscapeTags(node.text || '').replace(/[$]+/g, '').replace(/(?<!\s)\s*[\r\n]+\s*/g, ' ').trim();
+                        const mathInline = inertMathText(markdownEscapeTags(node.text || '').replace(/[$]+/g, '').replace(/(?<!\s)\s*[\r\n]+\s*/g, ' ').trim());
                         return anchors + (this.resolvedDialect.math === 'dollar' ? `$${mathInline}$` : mathInline);
                     }
                     if (meta?.math === 'block') {
                         // A content line of exactly `$$` would close the block early, so it is
                         // indented by one space, as is one already indented (the parser removes one
                         // space from each, so every such line reads back as written).
-                        const mathBlock = markdownEscapeTags(node.text || '')
+                        const mathBlock = inertMathText(markdownEscapeTags(node.text || ''))
                             .split('\n').map(l => (/^ *\$\$$/.test(l) ? ` ${l}` : l)).join('\n');
                         return this.resolvedDialect.math === 'dollar' ? `${anchorsBefore || '\n'}$$\n${mathBlock}\n$$\n\n` : `${anchorsBefore || '\n'}${mathBlock}\n\n`;
                     }
                     if (meta?.math === 'inline') {
                         // Dropping `$` and newlines is lossless here: the parser's own inline-math
                         // recognizer is `\$(?!\s)([^$\n]+?)(?<!\s)\$`, which can never capture either.
-                        const mathInline = markdownEscapeTags(node.text || '').replace(/[$\r\n]+/g, '');
+                        const mathInline = inertMathText(markdownEscapeTags(node.text || '').replace(/[$\r\n]+/g, ''));
                         return anchors + (this.resolvedDialect.math === 'dollar' ? `$${mathInline}$` : mathInline);
                     }
                     // No language name holds `<` or `>`: without them, an info string cannot open a tag
@@ -1400,7 +1365,14 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                         // would be text: a figure alone (see the image case) closes on a line of its own.
                         let body = trimAsciiWhitespace(childrenOutput);
                         if (!body.includes('\n') && FIGURE_LINE.test(body)) body = `${body.slice(0, -'</figure>'.length)}\n</figure>`;
-                        return `[^${this.getFootnoteKey(node)}]: ${this.renderAnchors(meta)}${body.replace(/\n/g, '\n    ')}\n\n`;
+                        body = `${this.renderAnchors(meta)}${body}`;
+                        // A renderer with no footnotes reads `[^key]: target` as a link reference
+                        // definition, and the note's `[^key]` as a link to the target. A note whose first
+                        // token could be such a target off the allowlist starts with `&#32;` and a space
+                        // (see noteNeedsLinkGuard): to that renderer the guard is the target, whatever
+                        // follows it, and the reader drops the two.
+                        if (noteNeedsLinkGuard(body)) body = `${NOTE_LINK_GUARD}${body}`;
+                        return `[^${this.getFootnoteKey(node)}]: ${body.replace(/\n/g, '\n    ')}\n\n`;
                     }
                     return `> ${this.renderAnchors(meta)}**Note:** ${trimAsciiWhitespace(childrenOutput)}\n\n`;
                 }
@@ -1705,7 +1677,9 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             // One blank line before the definitions, as before the notes above.
             output = trimEndChars(output, '\n') + '\n\n';
             for (const [abbr, title] of this.collectedAbbreviations) {
-                output += `*[${markdownEscapePlain(String(abbr).replace(/[[\]\r\n]+/g, ''))}]: ${markdownEscapePlain(foldLines(title))}\n`;
+                // (The expansion's `[` and `]` as backslash escapes, which the definition decodes: a renderer without
+                // abbreviations reads the line as text, where `[x](javascript:...)` in it was a link.)
+                output += `*[${markdownEscapePlain(String(abbr).replace(/[[\]\r\n]+/g, ''))}]: ${markdownEscapePlain(foldLines(title)).replace(/[[\]]/g, '\\$&')}\n`;
             }
         }
 

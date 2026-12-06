@@ -977,3 +977,72 @@ export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): Lat
     }
     return { ok: true, latex, displayEnvironment };
 }
+
+/**
+ * Whether a link reference definition's destination, as written, would take a reader somewhere other
+ * than a web or mail address or a page of the same site: one holding `&` (a character reference can spell
+ * any character, and a reader decodes it in a destination), or one that, with its backslash escapes
+ * decoded as a reader decodes them, has a scheme other than `http`, `https`, `mailto` or `tel`, or starts
+ * a path to another host (`//host`, `\\host`, as a browser reads a backslash).
+ */
+function linkDefinitionIsUnsafe(destination: string): boolean {
+    if (destination.includes('&')) return true;
+    let target = destination.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1);
+    target = target.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+/, '');
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(target)?.[1];
+    return (scheme !== undefined && !/^(?:https?|mailto|tel)$/i.test(scheme)) || /^[\\/]{2}/.test(target);
+}
+
+/**
+ * What the Markdown generator writes first in a note (after `[^key]: `) that a renderer without footnotes would
+ * read as a link reference definition to an address off the allowlist: the note's link then goes there. To such a
+ * renderer this guard is the definition's destination itself, a space (a harmless link) when a title follows it,
+ * and no definition at all when anything else does; no title form, line end or continuation can make the note's
+ * own text the destination. A browser does not show the space starting the note.
+ */
+export const NOTE_LINK_GUARD = '&#32; ';
+
+/**
+ * Whether a note's text, as written after `[^key]: ` (its later lines not yet indented), takes the guard (see
+ * NOTE_LINK_GUARD): its first token could be a link reference definition's destination off the allowlist (see
+ * linkDefinitionIsUnsafe). The token is a `<...>` destination, or the run of characters other than an ASCII
+ * space or control, as CommonMark ends one; it stands at the start of the first line, or of the second where the
+ * first is empty (a destination may stand on the next line). It could be a destination when nothing but ASCII
+ * spaces and controls follows it on its line, or those and a title's opening `"`, `'` or `(`. Errs towards the
+ * guard. The generator and the reader (which drops the guard where this holds of the rest) share it. Lines end at
+ * `\r` or `\n`; linear in the two lines.
+ */
+export function noteNeedsLinkGuard(body: string): boolean {
+    const lineEndFrom = (from: number): number => {
+        let i = from;
+        while (i < body.length && body[i] !== '\n' && body[i] !== '\r') i++;
+        return i;
+    };
+    let start = 0;
+    while (start < body.length && (body[start] === ' ' || body[start] === '\t')) start++;
+    let lineEnd = lineEndFrom(start);
+    if (start === lineEnd) {
+        // An empty first line: the destination may be the next line's first token.
+        if (lineEnd >= body.length) return false;
+        start = body[lineEnd] === '\r' && body[lineEnd + 1] === '\n' ? lineEnd + 2 : lineEnd + 1;
+        while (start < body.length && (body[start] === ' ' || body[start] === '\t')) start++;
+        lineEnd = lineEndFrom(start);
+    }
+    let tokenEnd = start;
+    if (body[start] === '<') {
+        tokenEnd++;
+        while (tokenEnd < lineEnd && body[tokenEnd] !== '>' && body[tokenEnd] !== '<') tokenEnd++;
+        if (body[tokenEnd] !== '>') return false;
+        tokenEnd++;
+    } else {
+        while (tokenEnd < lineEnd && body.charCodeAt(tokenEnd) > 0x20 && body.charCodeAt(tokenEnd) !== 0x7f) tokenEnd++;
+    }
+    if (tokenEnd === start) return false;
+    // (After it, any ASCII space or control, as a reader that ends the token at `\s` takes them.)
+    let after = tokenEnd;
+    while (after < lineEnd && (body.charCodeAt(after) <= 0x20 || body.charCodeAt(after) === 0x7f)) after++;
+    const titled = after > tokenEnd && after < lineEnd && (body[after] === '"' || body[after] === '\'' || body[after] === '(');
+    if (after < lineEnd && !titled) return false;
+    return linkDefinitionIsUnsafe(body.slice(start, tokenEnd));
+}

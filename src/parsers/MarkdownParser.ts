@@ -5,7 +5,7 @@ import { ESCAPABLE_RAW_TEXT_ELEMENTS, RAW_TEXT_ELEMENTS as HTML_RAW_TEXT_ELEMENT
 import { isSourceComment } from '../utils/commentUtils.js';
 import { checkAbortSignal } from '../utils/errorUtils.js';
 import { decodeCharacterReference, decodeCharacterReferences } from '../utils/htmlEntities.js';
-import { iframeAllowed, isCssLength, isVideoId } from '../utils/sanitize.js';
+import { iframeAllowed, isCssLength, isVideoId, NOTE_LINK_GUARD, noteNeedsLinkGuard } from '../utils/sanitize.js';
 import { ASCII_WHITESPACE, trimAsciiWhitespace, trimEndChars, trimStartChars } from '../utils/textUtils.js';
 import { lookupTable, setOwn } from '../utils/lookupUtils.js';
 import { appendAll } from '../utils/nodeListUtils.js';
@@ -2299,10 +2299,13 @@ export const parseMarkdown = async (buffer: Buffer, config: FullOfficeParserConf
     // A definition continues on lines indented four columns, blank lines between them allowed, so a
     // note may hold several paragraphs or a list (as Pandoc and the generator write one).
     textStr = textStr.replace(/^\[\^([^\]]{1,999})\]:[ \t]*(.*(?:\n(?:[ \t]*\n)*(?: {4}|\t).*)*)$/gm, (_match, id, definition) => {
-        const dedented = String(definition)
+        let dedented = String(definition)
             .split('\n')
             .map((line: string, i: number) => i === 0 ? line : line.replace(/^(?: {4}|\t)/, ''))
             .join('\n');
+        // (`&#32;` and a space starting a note whose text takes them, as the generator's own test says, are no text:
+        // the generator writes them where a renderer without footnotes would read the note as a link target.)
+        if (dedented.startsWith(NOTE_LINK_GUARD) && noteNeedsLinkGuard(dedented.slice(NOTE_LINK_GUARD.length))) dedented = dedented.slice(NOTE_LINK_GUARD.length);
         footnoteDefinitions.set(id, trimAsciiWhitespace(dedented));
         return '';
     });
