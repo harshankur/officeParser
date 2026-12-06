@@ -917,3 +917,24 @@ export async function attachmentNameTests(check: Check): Promise<void> {
         check(`attachment names (${label}): every picture still written`, (html.match(/<img /g) ?? []).length === names.length, String((html.match(/<img /g) ?? []).length));
     }
 }
+
+/** F8: what the CLI prints to a terminal holds no control character a terminal acts on. */
+export async function terminalControlTests(check: Check): Promise<void> {
+    const { withoutTerminalControls } = require('../../src/utils/terminalText') as typeof import('../../src/utils/terminalText');
+    const R = '�';
+    const cases: [string, string, string][] = [
+        ['ESC', 'a\x1b[2Jb', `a${R}[2Jb`],
+        ['BEL', 'a\x07b', `a${R}b`],
+        ['OSC 52', '\x1b]52;c;cHduZWQ=\x07', `${R}]52;c;cHduZWQ=${R}`],
+        ['a window title', '\x1b]0;title\x07', `${R}]0;title${R}`],
+        ['a lone carriage return', 'a\rb', `a${R}b`],
+        ['U+009B (CSI)', 'a\u009b31mb', `a${R}31mb`],
+        ['DEL and NUL', 'a\x7f\x00b', `a${R}${R}b`],
+        ['tab, line feed and CRLF kept', 'a\tb\nc\r\nd', 'a\tb\nc\r\nd'],
+        ['text of any script kept', 'café 日本  ', 'café 日本  '],
+    ];
+    for (const [label, input, expected] of cases) {
+        const got = withoutTerminalControls(input);
+        check(`terminal text: ${label}`, got === expected, JSON.stringify(got));
+    }
+}

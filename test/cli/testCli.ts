@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'url';
 import * as fsPath from 'path';
 import * as child_process from 'child_process';
+import * as os from 'os';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import { unzipSync, strFromU8, strToU8, zipSync } from 'fflate';
@@ -779,6 +780,26 @@ async function runTests() {
         const res = normalizeCliResult(child_process.spawnSync(process.execPath, [TSX_CLI, CLI_SRC, ...args], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: { ...process.env, ...env } }));
         const ok = res.stdout.includes('SECRET CONTENT 42') && !res.stdout.includes('test123') && !/"password"/.test(res.stdout);
         results.push({ name: `CLI: ${label} opens the document and is not in the JSON output`, status: ok ? 'PASS' : 'FAIL', details: ok ? 'Content read, no password printed' : `stdout: ${res.stdout.slice(0, 120)} stderr: ${res.stderr.slice(0, 120)}`, duration: Date.now() - t });
+    }
+
+    // 44c. Output that is piped (no terminal) is written byte for byte, a document's control characters
+    //      included; binary output still arrives. (A terminal gets them as U+FFFD, and no binary output: see
+    //      withoutTerminalControls, tested in the security suite.)
+    console.log('Test 44c: piped output keeps control characters; binary output arrives');
+    const escDir = fs.mkdtempSync(fsPath.join(os.tmpdir(), 'officeparser-cli-esc-'));
+    try {
+        const escFile = fsPath.join(escDir, 'esc.md');
+        fs.writeFileSync(escFile, 'Hello \x1b]0;title\x07 \x1b[2J \x1b]52;c;eA==\x07 \u009b31m end\n');
+        const t = Date.now();
+        const text = runCliRaw([escFile, '--to=text']);
+        const kept = text.stdout === 'Hello \x1b]0;title\x07 \x1b[2J \x1b]52;c;eA==\x07 \u009b31m end\n';
+        results.push({ name: 'CLI: piped text output byte for byte, control characters kept', status: kept ? 'PASS' : 'FAIL', details: kept ? 'Unchanged' : JSON.stringify(text.stdout), duration: Date.now() - t });
+        const t2 = Date.now();
+        const binary = child_process.spawnSync(process.execPath, [TSX_CLI, CLI_SRC, escFile, '--to=docx'], { timeout: CLI_TIMEOUT_MS });
+        const isZip = binary.status === 0 && binary.stdout.length > 100 && binary.stdout[0] === 0x50 && binary.stdout[1] === 0x4b;
+        results.push({ name: 'CLI: piped binary output arrives', status: isZip ? 'PASS' : 'FAIL', details: isZip ? `${binary.stdout.length} bytes of DOCX` : `status ${binary.status}, ${binary.stdout.length} bytes`, duration: Date.now() - t2 });
+    } finally {
+        fs.rmSync(escDir, { recursive: true, force: true });
     }
 
     // 45. --includeImages takes an ImageMode in both the `=` and the space-separated form. The

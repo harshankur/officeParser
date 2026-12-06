@@ -42,9 +42,11 @@ import { OfficeParser } from './OfficeParser.js';
 import { OfficeGenerator } from './OfficeGenerator.js';
 import { OfficeParserAST, OfficeParserConfig, OfficeWarningType, UniversalGeneratorFormat } from './types.js';
 import * as fs from 'fs';
+import { inspect } from 'util';
 import { lookupTable } from './utils/lookupUtils.js';
 import { isWorkbookChartsNotRead } from './parsers/ExcelParser.js';
 import { DEFAULT_GENERATOR_CONFIG, DEFAULT_OFFICE_PARSER_CONFIG } from './defaults.js';
+import { withoutTerminalControls } from './utils/terminalText.js';
 
 const args = process.argv.slice(2);
 let fileArg: string | undefined;
@@ -317,6 +319,9 @@ if (fileArg && !showHelp) {
     // up silently doing nothing.
     const CONFIG_MISTAKES = new Set<string>([OfficeWarningType.UNRECOGNIZED_CONFIG_OPTION, OfficeWarningType.INVALID_CONFIG_VALUE, OfficeWarningType.INVALID_CONTAINER_WIDTH]);
     const originalOnWarning = config.onWarning;
+    // What a terminal shows is a document's text without the control characters a terminal acts on (see
+    // withoutTerminalControls); what goes to a pipe or a file is the output as it is.
+    const forStderr = (text: string): string => (process.stderr.isTTY ? withoutTerminalControls(text) : text);
     // A conversion that leaves charts out (--includeCharts=false) has no chart in its output: a workbook's charts not read
     // without --extractAttachments are not reported (see isWorkbookChartsNotRead), as OfficeConverter does.
     const chartsLeftOut = !!outputFormat && outputFormat !== 'json' && generatorConfig.includeCharts === false;
@@ -324,11 +329,11 @@ if (fileArg && !showHelp) {
         if (chartsLeftOut && isWorkbookChartsNotRead(issue)) return;
         if (verbose || CONFIG_MISTAKES.has(issue.code)) {
             const severity = issue.type === 'error' ? 'Error' : 'Warning';
-            console.error(`[OfficeParser ${severity}] [${issue.code}]: ${issue.message}`);
+            console.error(forStderr(`[OfficeParser ${severity}] [${issue.code}]: ${issue.message}`));
             // The message already names every offending key, so the raw details object is only
             // noise unless the caller asked for the full log.
             if (verbose && issue.details) {
-                console.error(issue.details);
+                console.error(forStderr(inspect(issue.details)));
             }
         }
         if (originalOnWarning) originalOnWarning(issue);
@@ -382,12 +387,17 @@ if (fileArg && !showHelp) {
                     fs.writeFileSync(outputFile, output, 'utf8');
                 }
                 if (verbose) console.log(`Output written to ${outputFile}`);
-            } else {
-                if (output instanceof Uint8Array) {
-                    process.stdout.write(output);
+            } else if (output instanceof Uint8Array) {
+                // Binary output (PDF, DOCX, EPUB and the rest) holds bytes a terminal acts on and cannot be
+                // cleaned: a terminal gets none of it. A pipe or a redirect gets it as it is.
+                if (process.stdout.isTTY) {
+                    console.error(`The ${outputFormat} output is binary and is not printed to a terminal: use --output=file.${outputFormat}, or redirect it to a file.`);
+                    process.exitCode = 1;
                 } else {
-                    process.stdout.write(output + '\n');
+                    process.stdout.write(output);
                 }
+            } else {
+                process.stdout.write((process.stdout.isTTY ? withoutTerminalControls(output) : output) + '\n');
             }
 
             // Ensure OCR workers are terminated for clean CLI exit
@@ -397,11 +407,11 @@ if (fileArg && !showHelp) {
         })
         .catch(async err => {
             // Handle and display parsing error messages
-            console.error(`Error parsing file "${fileArg}":`);
+            console.error(forStderr(`Error parsing file "${fileArg}":`));
             if (verbose) {
-                console.error(err);
+                console.error(forStderr(inspect(err)));
             } else {
-                console.error(err.message || err);
+                console.error(forStderr(String(err.message || err)));
                 console.error('Use --verbose for full stack trace.');
             }
 
