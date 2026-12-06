@@ -14,6 +14,7 @@ import { checkAbortSignal } from '../utils/errorUtils.js';
 import { TextBuilder, trimAsciiWhitespace, trimEndChars, trimStartChars } from '../utils/textUtils.js';
 import { appendAll } from '../utils/nodeListUtils.js';
 import { isBlockInParagraph } from '../utils/nodeTypeUtils.js';
+import { htmlTextForMarkdown, VerbatimMarks } from '../utils/markdownVerbatim.js';
 
 /**
  * A fully-resolved dialect: every capability collapsed to its canonical syntax variant (or `'none'`).
@@ -79,12 +80,17 @@ const BLOCK_NODE_TYPES = new Set(['paragraph', 'heading', 'list', 'table', 'shee
 /**
  * `text` as a code span: fenced by one backtick more than its longest run of them, and padded with a
  * space where it touches a backtick or has a space at both ends (which a reader strips from a span).
+ * Each run of line ends in it (with the blank lines among them) is one space: a reader shows a line end in a
+ * span as a space, and a blank line, or a line a block marker starts, would end the span early and have
+ * the rest read as Markdown and HTML. Marked as verbatim text (see VerbatimMarks): where a reader would
+ * not read it as a span, it is written as `<code>`.
  */
-const codeSpan = (text: string): string => {
+const codeSpan = (source: string, marks: VerbatimMarks): string => {
+    const text = source.replace(/(?:\r\n?|\n)(?:[ \t]*(?:\r\n?|\n))*/g, ' ');
     const longestRun = Math.max(0, ...(text.match(/`+/g) || []).map(run => run.length));
     const fence = '`'.repeat(longestRun + 1);
     const pad = text.startsWith('`') || text.endsWith('`') || (/^ [\s\S]* $/.test(text) && /[^ ]/.test(text)) ? ' ' : '';
-    return `${fence}${pad}${text}${pad}${fence}`;
+    return marks.span(fence, `${pad}${text}${pad}`, source);
 };
 
 /** Whether a character is punctuation or a symbol (Unicode P or S), as CommonMark's flanking rule reads it. */
@@ -124,9 +130,71 @@ const isBlankRun = (node: OfficeContentNode): boolean =>
     node.type === 'text' && !node.metadata && !node.notes?.length && !node.comments?.length && !trimAsciiWhitespace(node.text ?? '');
 
 /** A block written in the middle of a paragraph's children: a rule, a code block or display math. */
+/**
+ * Whether a link reference definition's destination, as written, would take a reader somewhere other
+ * than a web or mail address or a page of the same site: one holding `&` (a character reference can spell
+ * any character, and a reader decodes it in a destination), or one that, with its backslash escapes
+ * decoded as a reader decodes them, has a scheme other than `http`, `https`, `mailto` or `tel`, or starts
+ * a path to another host (`//host`, `\\host`, as a browser reads a backslash).
+ */
+const linkDefinitionIsUnsafe = (destination: string): boolean => {
+    if (destination.includes('&')) return true;
+    let target = destination.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1);
+    target = target.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+/, '');
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(target)?.[1];
+    return (scheme !== undefined && !/^(?:https?|mailto|tel)$/i.test(scheme)) || /^[\\/]{2}/.test(target);
+};
+
+/**
+ * Where a note's first line, as a reader reads it, could be a link reference definition to an address off
+ * the allowlist (see linkDefinitionIsUnsafe), the index to put a space and `&#32;` at, which no definition
+ * allows after its destination or title; else -1. The first line ends at the first `\r\n`, `\r` or `\n`.
+ * Its destination is a `<...>` one, or the run of characters other than an ASCII space or control (a tab
+ * is one), as CommonMark ends it; the line can be a definition when only ASCII spaces and controls follow it
+ * (a title may stand on the next line) or such characters and a title (`"`, `'` or `(`). The index is before the line's
+ * trailing spaces and tabs and before a backslash ending it, which are its hard break and stay one.
+ * Linear in the line.
+ */
+const linkDefinitionGuard = (body: string): number => {
+    let lineEnd = 0;
+    while (lineEnd < body.length && body[lineEnd] !== '\n' && body[lineEnd] !== '\r') lineEnd++;
+    let tokenEnd = 0;
+    if (body[0] === '<') {
+        tokenEnd = 1;
+        while (tokenEnd < lineEnd && body[tokenEnd] !== '>' && body[tokenEnd] !== '<') tokenEnd++;
+        if (body[tokenEnd] !== '>') return -1;
+        tokenEnd++;
+    } else {
+        while (tokenEnd < lineEnd && body.charCodeAt(tokenEnd) > 0x20 && body.charCodeAt(tokenEnd) !== 0x7f) tokenEnd++;
+    }
+    if (tokenEnd === 0) return -1;
+    // (After it, any ASCII space or control, as a reader that ends the token at `\s` takes them.)
+    let after = tokenEnd;
+    while (after < lineEnd && (body.charCodeAt(after) <= 0x20 || body.charCodeAt(after) === 0x7f)) after++;
+    const titled = after > tokenEnd && after < lineEnd && (body[after] === '"' || body[after] === '\'' || body[after] === '(');
+    if (after < lineEnd && !titled) return -1;
+    if (!linkDefinitionIsUnsafe(body.slice(0, tokenEnd))) return -1;
+    let at = lineEnd;
+    while (at > 0 && (body[at - 1] === ' ' || body[at - 1] === '\t')) at--;
+    let slashes = 0;
+    while (slashes < at && body[at - 1 - slashes] === '\\') slashes++;
+    return slashes % 2 === 1 ? at - 1 : at;
+};
+
+/**
+ * `text` with each carriage return that no line feed follows written as a line feed. A reader ends a line at a
+ * lone `\r` as at `\n`, but the writers that prefix or join lines (a quote's `> `, a note's indentation, a
+ * heading's `<br>`) split at `\n`: the text after a lone `\r` stood outside its container, and a fence's lines
+ * after one outside the fence.
+ */
+const withLineFeeds = (text: string): string => text.replace(/\r(?!\n)/g, '\n');
+
+/** HTML-escaped text with `[`, `]` and the backtick as character references: read as the same characters by HTML, and as no link or code by Markdown. */
+const markdownInertInHtml = (html: string): string => html.replace(/[[\]`]/g, ch => `&#${ch.charCodeAt(0)};`);
+
 /** Keyboard input's text inside `<kbd>`: HTML-escaped, its Markdown characters as character references. */
-const keyboardText = (text: string): string =>
-    escapeHtml(text).replace(/[\\`*_[\]~=$|{}]/g, ch => `&#${ch.charCodeAt(0)};`).replace(/[\r\n]+/g, ' ');
+const keyboardText = (text: string): string => htmlTextForMarkdown(text).replace(/[\r\n]+/g, ' ');
 
 /**
  * A captioned picture: a figure, which is a block, in every image mode (its caption is written in each,
@@ -138,13 +206,15 @@ const isFigure = (node: OfficeContentNode): boolean => node.type === 'image' && 
 /**
  * A picture's recognized text as Markdown: one line as text, escaped as a line's start is; several in
  * a fenced block, verbatim (a scanned page's layout is in its spaces and line breaks), its fence one
- * backtick longer than any run in it.
+ * backtick longer than any run in it, marked as verbatim text (see VerbatimMarks).
  */
-const ocrMarkdown = (ocr: string): string => {
-    if (!ocr) return '';
-    if (!/[\r\n]/.test(ocr)) return markdownEscapeInline(ocr, true);
+const ocrMarkdown = (source: string, marks: VerbatimMarks): string => {
+    if (!source) return '';
+    // (A lone carriage return as a line feed, see withLineFeeds.)
+    const ocr = withLineFeeds(source);
+    if (!ocr.includes('\n')) return markdownEscapeInline(ocr, true);
     const fence = '`'.repeat(Math.max(3, Math.max(0, ...(ocr.match(/`+/g) || []).map(run => run.length)) + 1));
-    return `${fence}\n${ocr}\n${fence}`;
+    return marks.fence(fence, '', ocr);
 };
 
 /**
@@ -152,7 +222,7 @@ const ocrMarkdown = (ocr: string): string => {
  * where a figure's lines are joined (one line of Markdown) or only its first is quoted (a quote paragraph).
  */
 const ocrTextLines = (ocr: string): string[] =>
-    ocr.split(/\r?\n/).map(line => trimAsciiWhitespace(line)).filter(Boolean).map(line => markdownEscapeInline(line, true));
+    withLineFeeds(ocr).split(/\r?\n/).map(line => trimAsciiWhitespace(line)).filter(Boolean).map(line => markdownEscapeInline(line, true));
 
 /** A line of Markdown that is a figure's HTML block (see MarkdownGenerator.figureHtml): its anchors, then the <figure>. */
 const FIGURE_LINE = /^(?:<a id="[^"]*"><\/a>)*<figure>.*<\/figure>$/;
@@ -540,6 +610,16 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
     private atLineStart = false;
     /** Rendering the cells of an HTML table (the fallback for merged cells, or the `html` table dialect): their content is HTML. */
     private inHtmlTable = 0;
+    /**
+     * How many notes, admonitions and quote paragraphs are being written: what they hold stands after a marker
+     * or on a note's continuation lines, which a renderer without that extension reads as a paragraph's lines.
+     */
+    private underMarker = 0;
+    /**
+     * Whether the HTML being written (an HTML table, list item, definition list, and everything in it) stands in
+     * a line of Markdown (see standsInLine): set where the outermost HTML construct starts, as its place decides.
+     */
+    private htmlInLine: boolean | undefined;
     /** Whether each node asked holds a disclosure (see holdsDisclosure). */
     private disclosureHolders = new WeakMap<OfficeContentNode, boolean>();
     /** Whether each node asked holds a chart (see holdsChart). */
@@ -548,6 +628,12 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
     private disclosureSummaries = new WeakSet<OfficeContentNode>();
     /** List items written as HTML lists (see assignListDepths, writesItemAsHtml). */
     private htmlItems = new WeakSet<OfficeContentNode>();
+    /**
+     * The code spans and fenced blocks written, marked: on the finished Markdown, each a reader would not
+     * read as code (in a Markdown HTML block, or a fence that does not open its line) is written as `<code>`
+     * (see VerbatimMarks.resolve).
+     */
+    private readonly verbatim = new VerbatimMarks();
     /** The last character written before the node being rendered, within its parent ('' for none). */
     private previousOutputChar = '';
     /** The sibling after the node being rendered, if any. */
@@ -634,6 +720,26 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
     /** Writing a list item, pipe-table cell or definition: one line of Markdown, where no block can go. */
     private get inOneLine(): boolean {
         return this.inPipeTableCell || this.inListItem > 0 || this.inDefinition > 0;
+    }
+
+    /**
+     * Whether what is written now stands in a line of Markdown to some renderer, not as a block of its own at the
+     * top level: in a list item, pipe-table cell, definition or heading (one line), or under a note's, admonition's
+     * or quote's marker. HTML written there is inline HTML in a paragraph, where Markdown in its text is read.
+     */
+    private get standsInLine(): boolean {
+        return this.inOneLine || this.inHeading > 0 || this.underMarker > 0;
+    }
+
+    /** Runs `write` with the place of the HTML it writes fixed where the outermost HTML construct starts (see htmlInLine). */
+    private async writingHtml<T>(write: () => Promise<T>): Promise<T> {
+        const outer = this.htmlInLine;
+        this.htmlInLine = outer ?? this.standsInLine;
+        try {
+            return await write();
+        } finally {
+            this.htmlInLine = outer;
+        }
     }
 
     /**
@@ -750,7 +856,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
     private readonly inlineComments = new Set<OfficeContentNode>();
 
     private inlineCommentText(node: OfficeContentNode): string {
-        const text = node.text || '';
+        // (A lone carriage return as a line feed, see withLineFeeds.)
+        const text = withLineFeeds(node.text || '');
         // (Parsers never give an inline comment such a line: only a hand-built AST can.)
         return this.inlineComments.has(node) && /\n[ \t]*(?:\n|$)|\n {0,3}(?:[<>#=+*_~`|:-]|\d{1,9}[.)])/.test(text) ? text.replace(/\r?\n/g, ' ') : text;
     }
@@ -836,7 +943,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     // them (four would make it a code block).
                     // So are the spaces ending a line before a block in the paragraph (a code block, a
                     // rule) or a line break (a reader takes them as part of the break).
-                    let source = this.atLineStart ? (node.text || '').replace(/^[ \t]+/, '') : node.text || '';
+                    // (A lone carriage return as a line feed, see withLineFeeds.)
+                    let source = withLineFeeds(this.atLineStart ? (node.text || '').replace(/^[ \t]+/, '') : node.text || '');
                     if (this.nextSibling && (isBlockInLine(this.nextSibling) || isLineBreak(this.nextSibling))) source = trimEndChars(source, ' \t');
                     let text = markdownEscapeInline(source, this.atLineStart);
                     if (this.config.includeFormatting && node.formatting) {
@@ -854,7 +962,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                         } else if (node.formatting.font === 'monospace') {
                             // A reader strips one space from each end of a span that has one at both
                             // (and is not all spaces), so such content is padded too, to keep its spaces.
-                            text = codeSpan(node.text || '');
+                            text = codeSpan(node.text || '', this.verbatim);
                         }
                         // Delimiters go around the text without its surrounding whitespace, which
                         // stays outside: a delimiter next to a space cannot open or close emphasis
@@ -1095,7 +1203,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     // in the paragraph holding the image. On a line of their own only before a fenced
                     // block of recognized text, which must start a line.
                     const withAnchors = (markdown: string) => (anchors && markdown.startsWith('`') ? `${anchors}\n` : anchors) + markdown;
-                    const ocrMd = ocrMarkdown(parts.ocr);
+                    const ocrMd = ocrMarkdown(parts.ocr, this.verbatim);
                     let imageMd = '';
                     if (parts.src !== undefined) {
                         // Alt text on one line, escaped as text (a `]` would close the `![...]`, and a
@@ -1241,17 +1349,20 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     // fence cannot go, keeps a one-line block without a language as an inline span.
                     // (Testing `[\r\n]`, not just `\n`, still routes a CR-only body to the fenced
                     // branch there, where a renderer that normalizes `\r` would kill an inline span.)
+                    // (A lone carriage return as a line feed, see withLineFeeds: every line of the block is then its container's.)
+                    const code = withLineFeeds(node.text || '');
                     if (!inLine) {
                         // Fence with one more backtick than the longest run inside the content
                         // so an embedded ``` can't close the block early and inject markup.
-                        const longestRun = Math.max(0, ...((node.text || '').match(/`+/g) || []).map(s => s.length));
+                        const longestRun = Math.max(0, ...(code.match(/`+/g) || []).map(s => s.length));
                         const fence = '`'.repeat(Math.max(3, longestRun + 1));
-                        return `${anchorsBefore || '\n'}${fence}${lang}\n${node.text || ''}\n${fence}\n\n`;
+                        // (Marked as verbatim text: where a reader would not read it as a fence, see VerbatimMarks.)
+                        return `${anchorsBefore || '\n'}${this.verbatim.fence(fence, lang, code)}\n\n`;
                     }
                     // In a list item or pipe-table cell each line is a code span, and the item's or
                     // cell's line breaks (`<br>`) keep them apart: a fence there was joined into
                     // `` ```<br>a<br>``` ``, which read back as one span holding the tags.
-                    return `${anchors}${(node.text || '').split(/\r?\n/).map(line => (line ? codeSpan(line) : '')).join('\n')} `;
+                    return `${anchors}${code.split(/\r?\n/).map(line => (line ? codeSpan(line, this.verbatim) : '')).join('\n')} `;
                 }
 
                 case 'sheet': {
@@ -1609,7 +1720,9 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
         // whitespace, and not any other kind of trailing whitespace, both of which would be real
         // document content. See the identical reasoning in TextGenerator.generate().
         return {
-            value: trimEndChars(trimStartChars(collapseBlankLines(output + '\n\n' + this.hoistedContent.join('\n\n')), '\n'), '\n'),
+            // (Code a reader would not read as code, in a Markdown HTML block or a fence that opens no line, as
+            // `<code>`: decided on the finished Markdown, see VerbatimMarks.resolve.)
+            value: trimEndChars(trimStartChars(collapseBlankLines(this.verbatim.resolve(output + '\n\n' + this.hoistedContent.join('\n\n'))), '\n'), '\n'),
             messages: this.messages
         };
     }
@@ -1702,6 +1815,9 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             if (node.type === 'heading') this.inHeading++;
             const definition = node.type === 'definitionTerm' || node.type === 'definitionDescription';
             if (definition) this.inDefinition++;
+            // (What a note, an admonition or a quote holds stands under a marker: see standsInLine.)
+            const marked = node.type === 'note' || node.type === 'admonition' || this.getSemanticMapping(node)?.tag === 'blockquote';
+            if (marked) this.underMarker++;
             const children = new TextBuilder();
             for (let i = 0; i < optimizedChildren.length; i++) {
                 const listed = optimizedChildren[i];
@@ -1748,6 +1864,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             if (node.type === 'list') this.inListItem--;
             if (node.type === 'heading') this.inHeading--;
             if (definition) this.inDefinition--;
+            if (marked) this.underMarker--;
         }
         if (waitingBeforeDisclosure) this.pendingAnchorIds = waitingBeforeDisclosure.concat(this.pendingAnchorIds);
 
@@ -1787,7 +1904,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     // In an HTML table cell the reference is HTML too (as HtmlGenerator writes it), which
                     // the parser ties to its `[^id]:` definition.
                     const key = this.getFootnoteKey(note);
-                    result += this.inHtmlTable ? `<sup data-footnote-ref="${escapeHtml(key)}">${escapeHtml(this.getNoteMark(note))}</sup>` : `[^${key}]`;
+                    result += this.inHtmlTable ? `<sup data-footnote-ref="${this.escapeInHtmlBlock(key)}">${this.escapeInHtmlBlock(this.getNoteMark(note))}</sup>` : `[^${key}]`;
                 }
             }
         }
@@ -2200,7 +2317,10 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
         let content = '';
         this.inHtmlTable++;
         try {
-            for (const child of node.children ?? []) content += await this.processNodeRecursive(child, (n, co) => this.htmlCellNode(n, co));
+            // (Its text written for where the list stands: see escapeInHtmlBlock.)
+            await this.writingHtml(async () => {
+                for (const child of node.children ?? []) content += await this.processNodeRecursive(child, (n, co) => this.htmlCellNode(n, co));
+            });
         } finally {
             this.inHtmlTable--;
         }
@@ -2242,9 +2362,12 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
         let content = '';
         this.inHtmlTable++;
         try {
-            for (const listed of this.optimizeNodes(node.children ?? [])) {
-                for (const child of await this.atItsTurn(listed, isBlockInParagraph, this.writesCharts)) content += await this.processNodeRecursive(child, (n, co) => this.htmlCellNode(n, co));
-            }
+            // (Its text written for where the item stands: see escapeInHtmlBlock.)
+            await this.writingHtml(async () => {
+                for (const listed of this.optimizeNodes(node.children ?? [])) {
+                    for (const child of await this.atItsTurn(listed, isBlockInParagraph, this.writesCharts)) content += await this.processNodeRecursive(child, (n, co) => this.htmlCellNode(n, co));
+                }
+            });
         } finally {
             this.inHtmlTable--;
         }
@@ -2330,7 +2453,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
         const internal = meta.linkType !== 'external';
         if (internal && this.config.ignoreInternalLinks) return img;
         const target = internal && meta.link.startsWith('#') && (this.config.generateIds || this.resolvedFallbackToHtml.anchors) ? `#${this.slugify(meta.link.slice(1))}` : meta.link;
-        return `<a href="${sanitizeUrl(target)}"${meta.linkTitle ? ` title="${esc(meta.linkTitle)}"` : ''}>${img}</a>`;
+        return `<a href="${this.htmlAddress(sanitizeUrl(target))}"${meta.linkTitle ? ` title="${esc(meta.linkTitle)}"` : ''}>${img}</a>`;
     }
 
     /**
@@ -2364,7 +2487,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             const internal = linkType !== 'external';
             if (internal && this.config.ignoreInternalLinks) return inner;
             const target = internal && href.startsWith('#') && (this.config.generateIds || this.resolvedFallbackToHtml.anchors) ? `#${this.slugify(href.slice(1))}` : href;
-            return `<a href="${sanitizeUrl(target)}"${title ? ` title="${esc(title)}"` : ''}>${inner}</a>`;
+            return `<a href="${this.htmlAddress(sanitizeUrl(target))}"${title ? ` title="${esc(title)}"` : ''}>${inner}</a>`;
         };
         switch (n.type) {
             case 'text': {
@@ -2535,10 +2658,19 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
     /**
      * A Markdown HTML block ends at a blank line, and a lone carriage return is a line end to Markdown too,
      * so every line end in a cell's text, code, math or an attribute is written as the character reference
-     * HTML reads back as the same character: nothing in it can end the block and be read as Markdown.
+     * HTML reads back as the same character: nothing in it can end the block and be read as Markdown. Where
+     * the HTML stands in a line of Markdown (see htmlInLine), it is no block: a renderer reads Markdown in its
+     * text, where a backtick pairs with a code span's run outside it and `[...](...)` is a link. There `[`, `]`
+     * and the backtick are character references too, which read as the same characters in HTML.
      */
     private escapeInHtmlBlock(value: string): string {
-        return escapeHtml(value).replace(/[\r\n]/g, ch => (ch === '\n' ? '&#10;' : '&#13;'));
+        const html = escapeHtml(value).replace(/[\r\n]/g, ch => (ch === '\n' ? '&#10;' : '&#13;'));
+        return this.htmlInLine ?? this.standsInLine ? markdownInertInHtml(html) : html;
+    }
+
+    /** An address written into an HTML attribute (already escaped for HTML), its Markdown characters as references where the HTML stands in a line (see escapeInHtmlBlock). */
+    private htmlAddress(escaped: string): string {
+        return this.htmlInLine ?? this.standsInLine ? markdownInertInHtml(escaped) : escaped;
     }
 
     private async renderTableAsHtml(node: OfficeContentNode, override?: string | false | void): Promise<string> {
@@ -2555,14 +2687,15 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
             let rows = '';
             this.inHtmlTable++;
             try {
-                if (node.children) {
-                    for (const row of node.children) {
+                // (Its text written for where the table stands: see escapeInHtmlBlock.)
+                await this.writingHtml(async () => {
+                    for (const row of node.children ?? []) {
                         // Content among the rows that is no row is a row of one cell, where it stands.
                         rows += row.type === 'row' || row.type === 'cell'
                             ? await this.renderTableAsHtml(row, await this.handleOnNode(row))
                             : `  <tr>\n${await this.renderTableAsHtml({ type: 'cell', children: [row] }, undefined)}  </tr>\n`;
                     }
-                }
+                });
             } finally {
                 this.inHtmlTable--;
             }
