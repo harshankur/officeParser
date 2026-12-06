@@ -171,6 +171,17 @@ function webNetworkPath(url: string): string | undefined {
 }
 
 /**
+ * What stands before a reference's first colon when that colon comes before any `/`, `?` or `#`: its
+ * scheme, or else a first path segment holding a colon, which RFC 3986 (section 4.2) gives no relative
+ * reference. A reader takes either for a scheme (LibreOffice dispatches `.uno:Quit` as a command), so a
+ * URL sanitizer allows the value only when this is on its allowlist. Undefined when there is none: a
+ * relative reference, or a fragment or query.
+ */
+function schemeOf(reference: string): string | undefined {
+    return /^([^/?#:]*):/.exec(reference)?.[1];
+}
+
+/**
  * Escapes a document-supplied URL for use in an href/src attribute. Beyond the
  * usual attribute escaping, this rejects script-executing schemes (javascript:,
  * vbscript:, data:, etc.) so a hyperlink extracted from an untrusted document
@@ -184,8 +195,8 @@ export function sanitizeUrl(url: string): string {
     // first to catch obfuscated payloads like "java\tscript:alert(1)".
     const stripped = webNetworkPath(trimmed.replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) {
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) {
         return '';
     }
     // Emit the same normalized string that was validated.
@@ -225,9 +236,9 @@ export function sanitizeImageUrl(url: string): string {
     const trimmed = url.trim();
     const stripped = webNetworkPath(trimmed.replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch) {
-        const scheme = schemeMatch[1].toLowerCase();
+    const found = schemeOf(stripped);
+    if (found !== undefined) {
+        const scheme = found.toLowerCase();
         if (scheme === 'data') {
             if (!/^data:image\//i.test(stripped)) return '';
         } else if (scheme !== 'http' && scheme !== 'https') {
@@ -312,8 +323,8 @@ export function sanitizeRtfUrl(url: string): string {
     // they are ignored when the target application parses the scheme.
     const stripped = trimmed.replace(/[\x00-\x1F\x7F]+/g, '');
     if (/^[\\/]{2}[^\\/]/.test(stripped)) return '';   // UNC (\\host\share, //host\share)
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) {
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) {
         return '';
     }
     // A quote is percent-encoded, not RTF-escaped: a reader decodes `\'22` back to `"` before it reads
@@ -336,8 +347,8 @@ export function sanitizeOfficePackageUrl(url: string): string {
     if (typeof url !== 'string') return '';
     const stripped = url.trim().replace(/[\x00-\x1F\x7F]+/g, '');
     if (/^[\\/]{2}[^\\/]/.test(stripped)) return '';   // UNC
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) return '';
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) return '';
     return stripped;
 }
 
@@ -548,9 +559,9 @@ export function sanitizeMarkdownUrl(url: string, opts?: { allowDataImage?: boole
     // (A network path as for a web page: see webNetworkPath.)
     const stripped = webNetworkPath(url.trim().replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch) {
-        const scheme = schemeMatch[1].toLowerCase();
+    const found = schemeOf(stripped);
+    if (found !== undefined) {
+        const scheme = found.toLowerCase();
         const ok = /^(?:https?|mailto|tel)$/.test(scheme)
             || (opts?.allowDataImage === true && /^data:image\//i.test(stripped));
         if (!ok) return '';

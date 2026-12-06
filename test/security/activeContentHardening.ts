@@ -684,3 +684,39 @@ export async function markdownLinkTextTests(check: Check): Promise<void> {
     plain.metadata = { title: 'A <plain> title' } as any;
     check('md front matter unchanged (no brackets)', (await toMarkdown(plain)).startsWith('---\ntitle: "A \\u003cplain> title"\n---\n'), JSON.stringify(await toMarkdown(plain)));
 }
+
+/** F2: a link target whose first segment holds a colon is a scheme, refused unless allowed, in every sanitizer. */
+export async function linkCommandTargetTests(check: Check): Promise<void> {
+    const { sanitizeUrl, sanitizeImageUrl, sanitizeMarkdownUrl, sanitizeRtfUrl, sanitizeOfficePackageUrl, sanitizeLatexUrl } = require('../../src/utils/sanitize') as typeof import('../../src/utils/sanitize');
+    const sanitizers: [string, (url: string) => string][] = [
+        ['sanitizeUrl', sanitizeUrl], ['sanitizeImageUrl', sanitizeImageUrl], ['sanitizeMarkdownUrl', u => sanitizeMarkdownUrl(u)],
+        ['sanitizeMarkdownUrl (pictures)', u => sanitizeMarkdownUrl(u, { allowDataImage: true })], ['sanitizeRtfUrl', sanitizeRtfUrl],
+        ['sanitizeOfficePackageUrl', sanitizeOfficePackageUrl], ['sanitizeLatexUrl', sanitizeLatexUrl],
+    ];
+    const refused = ['.uno:Quit', '.uno:Open?URL:string=file:///etc/passwd', '.UNO:Quit', '.component:x', '1x:y', 'a b:c', ':x', '  .uno:Quit', '\x01.uno:Quit', '\t\n.uno:Quit', 'vnd.sun.star.script:a', 'macro:x', 'slot:5000', 'javascript:alert(1)', 'data:text/html,x'];
+    for (const [name, sanitize] of sanitizers) {
+        for (const url of refused) check(`${name} refuses ${JSON.stringify(url)}`, sanitize(url) === '', JSON.stringify(sanitize(url)));
+    }
+    const allowed = ['#frag:x', '?q=a:b', './a:b', 'dir/a:b', '/abs/a:b', 'x.html', '../x', 'http://h:8080/', 'https://h/a:b'];
+    for (const [name, sanitize] of sanitizers) {
+        // (The image sanitizers allow no mailto or tel address.)
+        for (const url of [...allowed, ...(name.startsWith('sanitizeImageUrl') || name.endsWith('(pictures)') ? [] : ['mailto:a@b', 'tel:+1'])]) {
+            check(`${name} allows ${JSON.stringify(url)}`, sanitize(url) !== '', JSON.stringify(sanitize(url)));
+        }
+    }
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    check('sanitizeImageUrl allows a data picture', sanitizeImageUrl(png) !== '');
+    check('sanitizeMarkdownUrl allows a data picture for pictures only', sanitizeMarkdownUrl(png, { allowDataImage: true }) !== '' && sanitizeMarkdownUrl(png) === '');
+    check('sanitizeUrl refuses a data picture as a link', sanitizeUrl(png) === '');
+
+    // End to end: no output holds the command target.
+    const { unzipSync, strFromU8 } = require('fflate') as typeof import('fflate');
+    const html = '<p><a href=".uno:Quit">q</a> <a href=".uno:Open?URL:string=file:///etc/passwd">o</a> <a href=" .uno:RunMacro">r</a> <a href=".component:x">c</a> <a href="./a:b">rel</a></p>';
+    const ast = await parse(html, 'html');
+    for (const format of ['odt', 'ods', 'odp', 'docx', 'pptx', 'xlsx', 'rtf', 'html', 'md', 'tex', 'epub'] as const) {
+        const value = (await OfficeGenerator.generate(ast, format, QUIET as any)).value;
+        const text = typeof value === 'string' ? value : Object.values(unzipSync(new Uint8Array(value as Uint8Array))).map(bytes => strFromU8(bytes)).join('\n');
+        check(`link command target: none in ${format}`, !/\.(?:uno|component):/i.test(text), (text.match(/.{0,40}\.(?:uno|component):.{0,40}/i) ?? [''])[0]);
+        check(`link command target: the link text kept in ${format}`, text.includes('rel') || format === 'xlsx' || format === 'ods', format);
+    }
+}
