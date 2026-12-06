@@ -938,3 +938,43 @@ export async function terminalControlTests(check: Check): Promise<void> {
         check(`terminal text: ${label}`, got === expected, JSON.stringify(got));
     }
 }
+
+/** F9: a page number format no reader gives (a hand-built AST) is written in digits, never as XML or a control word. */
+export async function pageNumberFormatTests(check: Check): Promise<void> {
+    const { unzipSync, strFromU8 } = require('fflate') as typeof import('fflate');
+    const { DOMParser } = require('@xmldom/xmldom') as typeof import('@xmldom/xmldom');
+    const { wordFmtOf, odfNumFormatOf, pageNumberText } = require('../../src/utils/pageNumbers') as typeof import('../../src/utils/pageNumbers');
+    const hostile = 'x"/><w:hostile w:val="1"/><w:pgNumType w:fmt="y';
+    const astWithFormat = (format: string): OfficeParserAST => ({
+        type: 'docx', attachments: [], getImages: () => [],
+        metadata: { pageSetup: { pageNumberFormat: format, pageNumberStart: 3 } },
+        content: [{ type: 'paragraph', children: [{ type: 'text', text: 'body' }] }],
+    } as unknown as OfficeParserAST);
+    const warnings: any[] = [];
+    const docx = (await OfficeGenerator.generate(astWithFormat(hostile), 'docx', { onWarning: (w: any) => warnings.push(w) } as any)).value as Uint8Array;
+    const xml = strFromU8(unzipSync(docx)['word/document.xml']);
+    const errors: string[] = [];
+    const doc = new DOMParser({ onError: (level: string, message: string) => { if (level !== 'warning') errors.push(message); } } as any).parseFromString(xml, 'text/xml');
+    check('page number format: word/document.xml is well formed', errors.length === 0, errors.join('; '));
+    check('page number format: no element or attribute from the value', !xml.includes('hostile') && doc.getElementsByTagName('w:pgNumType').length === 1, xml.slice(xml.indexOf('<w:sectPr'), xml.indexOf('</w:sectPr>')));
+    check('page number format: digits, the start kept', /<w:pgNumType w:start="3"\/>/.test(xml), xml.slice(xml.indexOf('<w:pgNumType'), xml.indexOf('<w:pgNumType') + 60));
+    check('page number format: one warning', warnings.filter(w => String(w.details?.feature ?? w.message).includes('page numbers in')).length === 1, JSON.stringify(warnings));
+    for (const format of ['constructor', '__proto__', 'toString', hostile]) {
+        check(`page number format ${JSON.stringify(format)}: no Word format`, wordFmtOf(format as any) === undefined);
+        check(`page number format ${JSON.stringify(format)}: no ODF format`, odfNumFormatOf(format as any) === undefined);
+        check(`page number format ${JSON.stringify(format)}: written in digits`, pageNumberText(12, format as any) === '12');
+        for (const out of ['rtf', 'odt', 'docx', 'tex'] as const) {
+            let value = '';
+            try {
+                const result = (await OfficeGenerator.generate(astWithFormat(format), out, QUIET as any)).value;
+                value = typeof result === 'string' ? result : Object.values(unzipSync(result as Uint8Array)).map(b => strFromU8(b)).join('\n');
+            } catch (error) { value = `threw ${(error as Error).message}`; }
+            check(`page number format ${JSON.stringify(format)}: ${out} written, nothing of the value in it`, !value.startsWith('threw') && !value.includes('hostile') && !value.includes('[native code]') && !value.includes('[object Object]'), value.slice(0, 200));
+        }
+    }
+    // Word's own formats are written as they are.
+    for (const format of ['lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter', 'ordinal', 'cardinalText', 'ordinalText', 'hex'] as const) {
+        check(`page number format ${format}: Word's own value`, wordFmtOf(format) === format);
+    }
+    check('page number format: decimalDash and decimalFullWidth mapped', wordFmtOf('decimalDash') === 'numberInDash' && wordFmtOf('decimalFullWidth') === 'decimalFullWidth' && wordFmtOf('decimal') === 'decimal');
+}

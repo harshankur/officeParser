@@ -792,7 +792,8 @@ export class RtfGenerator extends BaseGenerator<'rtf'> {
 
     private numberingRtf(format: PageNumberFormat | undefined): string {
         if (!format || format === 'decimal') return '';
-        const word = RTF_NUMBERING[format];
+        // (A key of the object's prototype is no format.)
+        const word = Object.prototype.hasOwnProperty.call(RTF_NUMBERING, format) ? RTF_NUMBERING[format] : undefined;
         if (word) return `\\${word}`;
         if (!this.unwrittenNumbering.has(format)) {
             this.unwrittenNumbering.add(format);

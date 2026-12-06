@@ -30,6 +30,10 @@ const SCRIPT_ZEROS: Partial<Record<PageNumberFormat, number>> = {
 };
 
 /** The digit-script format whose zero this is, where it is one of PageNumberFormat's. */
+/** The zero of a format's digits where it is a script's digits, else undefined (a key of the object's prototype is no format). */
+const scriptZeroOf = (format: PageNumberFormat | undefined): number | undefined =>
+    format !== undefined && Object.prototype.hasOwnProperty.call(SCRIPT_ZEROS, format) ? SCRIPT_ZEROS[format] : undefined;
+
 export function scriptOfZero(zero: number): PageNumberFormat | undefined {
     for (const [format, z] of Object.entries(SCRIPT_ZEROS)) if (z === zero) return format as PageNumberFormat;
     return undefined;
@@ -45,7 +49,7 @@ const inScript = (s: string, zero: number) => s.replace(/\d/g, d => String.fromC
 export function pageNumberText(n: number, format: PageNumberFormat | undefined): string {
     const whole = Number.isFinite(n) ? Math.trunc(n) : 0;
     if (!format || format === 'decimal' || whole < 1) return String(whole);
-    const zero = SCRIPT_ZEROS[format];
+    const zero = scriptZeroOf(format);
     if (zero !== undefined) return inScript(String(whole), zero);
     switch (format) {
         case 'lowerRoman': case 'upperRoman': case 'lowerLetter': case 'upperLetter': return formatListNumber(whole, format);
@@ -146,18 +150,23 @@ export function odfNumFormatOf(format: PageNumberFormat | undefined): string | u
         case 'lowerLetter': return 'a';
         case 'upperLetter': return 'A';
     }
-    const zero = SCRIPT_ZEROS[format];
+    const zero = scriptZeroOf(format);
     return zero === undefined ? undefined : String.fromCodePoint(zero + 1);
 }
 
-/** The Word number format (`w:fmt`) a page number format is written as, where Word has one. */
+/**
+ * The Word number format (`w:fmt`) a page number format is written as, where Word has one: undefined for
+ * any other value, a format Word lacks or one no reader gives (an AST built in code or read from JSON),
+ * which is then written in digits.
+ */
 export function wordFmtOf(format: PageNumberFormat | undefined): string | undefined {
     switch (format) {
-        case undefined: return 'decimal';
+        case undefined: case 'decimal': return 'decimal';
         case 'decimalDash': return 'numberInDash';
         case 'decimalFullWidth': return 'decimalFullWidth';
-        case 'decimalArabicIndic': case 'decimalExtendedArabicIndic': case 'decimalDevanagari': case 'decimalThai': return undefined;
-        default: return format;
+        case 'lowerRoman': case 'upperRoman': case 'lowerLetter': case 'upperLetter': case 'ordinal': case 'cardinalText': case 'ordinalText': case 'hex':
+            return format;
+        default: return undefined;
     }
 }
 
