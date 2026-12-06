@@ -47,7 +47,6 @@
       "embedFolkForms": false
     },
     "ignorePageGeometry": false,
-    "password": "",
     "maxPasswordAttempts": 3,
     "allowRemoteAssets": true,
     "pdfParserConfig": {

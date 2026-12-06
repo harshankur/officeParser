@@ -754,7 +754,8 @@ async function runTests() {
     try {
         const c = JSON.parse(res44.stdout).config;
         const checks: Array<[string, boolean, string]> = [
-            ['Config: --password passed', c.password === 'secret', `password was ${JSON.stringify(c.password)}`],
+            // (The password reaches the parse, see Test 44b, but is not kept in the AST's config.)
+            ['Config: --password kept out of the AST', !('password' in c) && !res44.stdout.includes('secret'), `password was ${JSON.stringify(c.password)}`],
             ['Config: --ignorePageGeometry passed', c.ignorePageGeometry === true, `ignorePageGeometry was ${c.ignorePageGeometry}`],
             ['Config: --pdfParserConfig.useTags passed', c.pdfParserConfig?.useTags === false, `useTags was ${c.pdfParserConfig?.useTags}`],
             ['Config: --pdfParserConfig.pageRange passed', c.pdfParserConfig?.pageRange === '1-3', `pageRange was ${JSON.stringify(c.pdfParserConfig?.pageRange)}`],
@@ -764,6 +765,20 @@ async function runTests() {
         }
     } catch (e) {
         results.push({ name: 'Config: v8 parser flags check', status: 'FAIL', details: 'Failed to parse JSON', duration: d44 });
+    }
+
+    // 44b. An encrypted document's password, given by --password or OFFICEPARSER_PASSWORD, opens it and is
+    //      not in the JSON output.
+    console.log('Test 44b: the password opens the document and is not printed');
+    const encrypted = fsPath.join(ROOT, 'test', 'files', 'encrypted', 'standard.docx');
+    for (const [label, args, env] of [
+        ['--password', [encrypted, '--password=test123'], {}],
+        ['OFFICEPARSER_PASSWORD', [encrypted], { OFFICEPARSER_PASSWORD: 'test123' }],
+    ] as const) {
+        const t = Date.now();
+        const res = normalizeCliResult(child_process.spawnSync(process.execPath, [TSX_CLI, CLI_SRC, ...args], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: { ...process.env, ...env } }));
+        const ok = res.stdout.includes('SECRET CONTENT 42') && !res.stdout.includes('test123') && !/"password"/.test(res.stdout);
+        results.push({ name: `CLI: ${label} opens the document and is not in the JSON output`, status: ok ? 'PASS' : 'FAIL', details: ok ? 'Content read, no password printed' : `stdout: ${res.stdout.slice(0, 120)} stderr: ${res.stderr.slice(0, 120)}`, duration: Date.now() - t });
     }
 
     // 45. --includeImages takes an ImageMode in both the `=` and the space-separated form. The

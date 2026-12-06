@@ -4,6 +4,15 @@ import { OfficeGenerator } from '../OfficeGenerator.js';
 import { CanonicalFormat, ConversionResult, GeneratorConfig, OfficeAttachment, OfficeAuxiliaryContent, OfficeContentNode, OfficeMetadata, OfficeParserAST, OfficeParserConfig, SupportedDestination, SupportedFileType } from '../types.js';
 
 /**
+ * The parse's config as an AST keeps it: without `password` and `onPassword`, so a returned, logged or
+ * printed AST does not carry the document's password. A shallow copy: the nested configs are the caller's.
+ */
+export function storedParserConfig(config: OfficeParserConfig): OfficeParserConfig {
+    const { password: _password, onPassword: _onPassword, ...stored } = config;
+    return stored;
+}
+
+/**
  * Creates a fully-featured OfficeParserAST object with conversion methods.
  *
  * This helper ensures that all ASTs returned by officeParser expose the `.to()` conversion method.
@@ -12,7 +21,7 @@ import { CanonicalFormat, ConversionResult, GeneratorConfig, OfficeAttachment, O
  * @param metadata - Document metadata
  * @param content - Parsed content nodes
  * @param attachments - Extracted attachments
- * @param config - Original parser configuration
+ * @param config - The parser configuration (kept on the AST without its password, see storedParserConfig)
  * @param auxiliary - Out-of-band content (headers, footers, slide masters)
  * @returns An object conforming to OfficeParserAST
  */
@@ -30,7 +39,7 @@ export function createAST(
     // Last, over everything the parser built: values a definition gave many nodes are bounded in all.
     boundRepeatedValues([content, auxiliary?.headers, auxiliary?.footers, auxiliary?.slideMasters, auxiliary?.outline], attachments, config);
     return {
-        config,
+        config: storedParserConfig(config),
         type,
         metadata,
         content,

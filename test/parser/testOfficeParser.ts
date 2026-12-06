@@ -4344,6 +4344,7 @@ async function testCryptoSmoke(): Promise<FeatureTest[]> {
             const ast: any = await OfficeParser.parseOffice(p, { password: 'test123' });
             const text = await textOf(ast);
             add(`${label}: decrypts with password`, ast.type === type && text.includes(marker), `${type} + marker`, `${ast.type}: "${text.trim().slice(0, 24)}"`, type);
+            add(`${label}: the password is not kept on the AST`, !('password' in ast.config) && !('onPassword' in ast.config) && !JSON.stringify(ast).includes('test123'), 'no password', Object.keys(ast.config).filter(k => /password/i.test(k)).join(','), type);
         } catch (e: any) {
             add(`${label}: decrypts with password`, false, `${type} + marker`, e?.officeIssue?.code || e?.message, type);
         }
@@ -4366,6 +4367,7 @@ async function testCryptoSmoke(): Promise<FeatureTest[]> {
             const ast: any = await OfficeParser.parseOffice(p, { onPassword: (r) => r === 'required' ? 'test123' : undefined });
             const text = await textOf(ast);
             add(`${label}: onPassword supplies it`, text.includes(marker), 'marker', text.trim().slice(0, 24), type);
+            add(`${label}: onPassword is not kept on the AST`, !('password' in ast.config) && !('onPassword' in ast.config), 'no password', Object.keys(ast.config).filter(k => /password/i.test(k)).join(','), type);
         } catch (e: any) {
             add(`${label}: onPassword supplies it`, false, 'marker', e?.officeIssue?.code || e?.message, type);
         }
