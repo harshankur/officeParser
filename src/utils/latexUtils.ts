@@ -257,18 +257,22 @@ export const LATEX_SYMBOL_CHARACTERS: ReadonlyMap<string, string> = (() => {
  * what TeX Live 2026 defines under pdfLaTeX in the kernel's plain, math, spacing, font, text-symbol,
  * box, reference and tabular parts (`latex.ltx`), in `fontmath.ltx`, and in amsmath and amssymb
  * (with amsfonts, amsopn, amsbsy and amstext), less those `sanitizeLatexMath` refuses and the
- * kernel's package-writing commands. Found by reading those files' command names and keeping the
- * ones `\ifcsname` finds defined. A formula using anything else needs a package of
- * {@link MATH_PACKAGE_COMMANDS}, or is a command no package the output loads defines.
+ * kernel's package-writing and programming commands (sockets, hooks with arguments, text-command
+ * declarations), which act outside a formula. Found by reading those files' command names and keeping
+ * the ones `\ifcsname` finds defined. A formula using anything else needs a package of
+ * {@link MATH_PACKAGES}, or is a command no package the output loads defines. Not `\protect`, which exists to
+ * carry the next token unexpanded into a file LaTeX writes and reads back (a tag's text through a label), nor
+ * `\empty`, which expands to nothing there and joins what stands either side of it: neither has a use in a
+ * formula, and each prints as its name.
  */
 const LATEX_MATH_COMMANDS: ReadonlySet<string> = new Set(`
-    AA AE Acute Alph AmS AmSfont And Arrowvert AssignSocketPlug Bar Bbb Bbbk Big Bigg Biggl Biggm Biggr Bigl Bigm Bigr
-    Box Breve Bumpeq Cap Check CheckEncodingSubset Cup DOTSB DOTSI DOTSX Ddot Delta Diamond Dot Doteq Downarrow Finv
+    AA AE Acute Alph AmS AmSfont And Arrowvert  Bar Bbb Bbbk Big Bigg Biggl Biggm Biggr Bigl Bigm Bigr
+    Box Breve Bumpeq Cap Check  Cup DOTSB DOTSI DOTSX Ddot Delta Diamond Dot Doteq Downarrow Finv
     Game Gamma Grave H Hat IJ IfBooleanF IfBooleanTF Im Join L LaTeX LaTeXe Lambda Leftarrow Leftrightarrow Lleftarrow
     Longleftarrow Longleftrightarrow Longrightarrow Lsh MakeUppercase MultiIntegral O OE Omega P Phi Pi Pr Psi Re Ref
-    Relbar Rightarrow Roman Rrightarrow Rsh S SS Sigma Subset Supset TeX TextOrMath TextSymbolUnavailable Theta Tilde
-    UndeclareTextCommand Uparrow Updownarrow Upsilon UseHookWithArguments UseLegacyTextSymbols UseSocket
-    UseTaggingSocket UseTextAccent UseTextSymbol Vdash Vec Vert Vvdash Xi a aa above abovedisplayshortskip
+    Relbar Rightarrow Roman Rrightarrow Rsh S SS Sigma Subset Supset TeX TextOrMath  Theta Tilde
+     Uparrow Updownarrow Upsilon   
+     UseTextAccent UseTextSymbol Vdash Vec Vert Vvdash Xi a aa above abovedisplayshortskip
     abovedisplayskip abovewithdelims accent acute addpenalty addvspace ae aleph align aligned alignedat allowbreak
     allowdisplaybreaks alph alpha amalg angle approx approxeq arabic arccos arcsin arctan arg array arraycolsep
     arrayrulewidth arraystretch arrowvert ast asymp atop atopwithdelims b backepsilon backprime backsim backsimeq
@@ -288,7 +292,7 @@ const LATEX_MATH_COMMANDS: ReadonlySet<string> = new Set(`
     displaylimits displaylines displaymath displaystyle displaywidowpenalty displaywidth div divide divideontimes dot
     doteq doteqdot dotfill dotplus dots dotsb dotsc dotsi dotsm dotso doublebarwedge doublecap doublecup
     doublehyphendemerits doublerulesep downarrow downbracefill downdownarrows downharpoonleft downharpoonright dp egroup
-    ell em emph empty emptyset end endalign endaligned endarray enddisplaymath endeqnarray endequation endgather endgraf
+    ell em emph emptyset end endalign endaligned endarray enddisplaymath endeqnarray endequation endgather endgraf
     endgroup endline endmath endmathdisplay endmatrix endminipage endmultline endsplit endsubarray endtabbing endtabular
     endtrivlist enskip enspace ensuremath epsilon eqcirc eqnarray eqno eqref eqsim eqslantgtr eqslantless equation equiv
     eta eth exhyphenpenalty exists exp extracolsep fallingdotseq fbox fboxrule fboxsep fill finalhyphendemerits flat
@@ -323,7 +327,7 @@ const LATEX_MATH_COMMANDS: ReadonlySet<string> = new Set(`
     overleftarrow overleftrightarrow overline overrightarrow overset overunderset overwithdelims owns pageref parallel
     parbox parfillskip parindent parshape parskip partial penalty perp phantom phi pi pitchfork pm pmatrix pmb pmod pod
     poptabs postdisplaypenalty pounds prec precapprox preccurlyeq preceq precnapprox precneqq precnsim precsim
-    predisplaypenalty pretolerance prevdepth prime primfrac prod projlim propto protect psi pushtabs qopname qquad quad
+    predisplaypenalty pretolerance prevdepth prime primfrac prod projlim propto psi pushtabs qopname qquad quad
     r rVert raise raisebox raisetag rangle rbrace rbrack rceil ref relax relbar relpenalty removelastskip restriction
     rfloor rgroup rhd rho rhook right rightarrow rightarrowfill rightarrowtail rightharpoondown rightharpoonup
     rightleftarrows rightleftharpoons rightline rightrightarrows rightskip rightsquigarrow rightthreetimes risingdotseq
@@ -353,7 +357,7 @@ const LATEX_MATH_COMMANDS: ReadonlySet<string> = new Set(`
     textquotedblright textquoteleft textquoteright textquotesingle textquotestraightbase textquotestraightdblbase
     textrangle textrbrackdbl textrecipe textreferencemark textregistered textrightarrow textrm textrquill textsc
     textsection textservicemark textsevenoldstyle textsf textsixoldstyle textsl textssc textsterling textstyle
-    textsuperscript textsurd textsw textthreeoldstyle textthreequarters textthreequartersemdash textthreesuperior
+    textsubscript textsuperscript textsurd textsw textthreeoldstyle textthreequarters textthreequartersemdash textthreesuperior
     texttildelow texttimes texttrademark texttt texttwelveudash texttwooldstyle texttwosuperior textulc textunderscore
     textup textuparrow textvisiblespace textwidth textwon textyen textzerooldstyle tfrac theequation thempfn
     thempfootnote thepage theparentequation therefore theta thetag thickapprox thickmuskip thicksim thickspace
@@ -369,6 +373,15 @@ const LATEX_MATH_COMMANDS: ReadonlySet<string> = new Set(`
     vrule vskip vspace vss vtop wd wedge widehat widetilde widowpenalty wp wr xi xleaders xleftarrow xrightarrow yen
     zeta
 `.split(/\s+/).filter(Boolean));
+
+/**
+ * Commands the document classes the generator writes for (`article`, `report`, `book`, `beamer`) define,
+ * which formulas use and which act only inside the group they stand in: the old font commands
+ * (`{\bf x}`, `\rm d`, `{\cal L}`) and the size commands (`{\large x}`). Known math commands with those of
+ * {@link LATEX_MATH_COMMANDS}.
+ */
+const CLASS_MATH_COMMANDS: ReadonlySet<string> = new Set(('rm sf tt bf it sl sc cal mit '
+    + 'tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge').split(' '));
 
 /** What mathCommandsOf records for a formula opening one of mathtools' environments: no control word has this name. */
 const MATHTOOLS_ENVIRONMENT = 'begin-mathtools-environment';
@@ -453,9 +466,23 @@ function eachMathCommand(latex: string, visit: (name: string, start: number, end
     }
 }
 
+/**
+ * Whether a formula's command is one the generator knows as math: the kernel's, amsmath's and amssymb's
+ * (LATEX_MATH_COMMANDS), the classes' (CLASS_MATH_COMMANDS), a command of a package it loads for it
+ * (MATH_PACKAGES), or a siunitx unit in a formula using siunitx (`siunitx`), which loads the package and
+ * defines the units in its unit arguments.
+ */
+function isKnownMathCommand(name: string, siunitx: boolean): boolean {
+    return LATEX_MATH_COMMANDS.has(name) || CLASS_MATH_COMMANDS.has(name) || !!MATH_PACKAGE_OF[name] || (siunitx && SIUNITX_UNITS.has(name));
+}
+
 /** Adds the control words of a formula to `into`, and MATHTOOLS_ENVIRONMENT when it opens one of mathtools' environments. */
 export function mathCommandsOf(latex: string, into: Set<string>): void {
+    let roots = 0;
     eachMathCommand(latex, (name, _start, end) => {
+        if (name === 'root') roots++;
+        // (One `\of` after each `\root` is the token that `\root` reads to, no command: see withoutUnknownCommands.)
+        if (name === 'of' && roots > 0) { roots--; return; }
         into.add(name);
         if (name !== 'begin') return;
         const env = /^[ \t\n]*\{([A-Za-z]+\*?)\}/.exec(latex.slice(end, end + 48));
@@ -486,22 +513,29 @@ export function withLatexMathMacros(latex: string): string {
  * digits as the letters `a` to `p` (see LatexGenerator.highlightRef), and the DVI driver option
  * `officeparserdriver` of its preamble, and a note's number referred to again, `opNote` and lowercase
  * letters (see LatexGenerator.noteMark). A formula's command of such a name is another command: it is
- * written as its name in place (see withoutGeneratorCommands) and given no definition (see
- * planLatexMath), which would be the generator's, or would take the name from it.
+ * written as its name in place (see withoutUnknownCommands), as every name it does not know as math is.
  */
 export const GENERATOR_COMMAND = /^(?:ophl[a-p]{6}|officeparserdriver|opNote[a-z]+)$/;
 
 /**
- * A formula with each command of a name the generator defines for itself (GENERATOR_COMMAND) written as its
- * name, as an undefined command's definition prints it, in braces: one argument, as the command was (bare,
- * `\frac\ophlppppaa 2` gave `\texttt` alone to `\frac`, and the document did not compile).
+ * A formula with each command the generator does not know as math (see isKnownMathCommand) written as its
+ * name, in braces: one argument, as the command was (bare, `\frac\foo 2` gave `\texttt` alone to `\frac`,
+ * and the document did not compile). Whatever LaTeX, the class or a package defines under that name
+ * (hyperref's form fields, `\loop`, the hooks), the formula prints the name and runs nothing. A name the
+ * generator defines for itself (GENERATOR_COMMAND) is one such name. The first `\of` after each `\root` in the
+ * formula is no command but the token that `\root` reads its index up to (`\root 3 \of x`), and stays; any other
+ * `\of` is a name the preamble does not define, written as its name.
  */
-export function withoutGeneratorCommands(latex: string): string {
-    if (!latex.includes('\\ophl') && !latex.includes('\\officeparserdriver') && !latex.includes('\\opNote')) return latex;
+export function withoutUnknownCommands(latex: string): string {
+    let siunitx = false;
+    eachMathCommand(latex, name => { if (MATH_PACKAGE_OF[name] === 'siunitx') siunitx = true; });
     const parts: string[] = [];
     let from = 0;
+    let roots = 0;
     eachMathCommand(latex, (name, start, end) => {
-        if (!GENERATOR_COMMAND.test(name)) return;
+        if (name === 'root') roots++;
+        if (name === 'of' && roots > 0) { roots--; return; }
+        if (isKnownMathCommand(name, siunitx)) return;
         parts.push(latex.slice(from, start), `{\\texttt{\\textbackslash ${name}}}`);
         from = end;
     });
@@ -512,12 +546,11 @@ export function withoutGeneratorCommands(latex: string): string {
 
 /**
  * What the math a document holds needs beyond amsmath and amssymb: the packages its commands come
- * from (in load order, with their options), and the commands nothing the output loads defines, with
- * a definition for each that prints its own name, so the document compiles and shows where it is.
+ * from (in load order, with their options), and the commands the generator does not know as math,
+ * which the formulas print as their names (see withoutUnknownCommands), for the warning.
  */
 export interface LatexMathPlan {
     packages: { name: string; options?: string }[];
-    definitions: string[];
     undefinedCommands: string[];
 }
 
@@ -529,11 +562,11 @@ export function planLatexMath(commands: Iterable<string>): LatexMathPlan {
         const pkg = MATH_PACKAGE_OF[name];
         if (pkg) needed.add(pkg);
     }
-    const undefinedCommands = names.filter(name => !MATH_PACKAGE_OF[name] && !LATEX_MATH_COMMANDS.has(name) && !(needed.has('siunitx') && SIUNITX_UNITS.has(name)));
+    // (A siunitx unit in a formula not using siunitx is printed as its name, but not counted here: the
+    // commands come from every formula at once.)
+    const undefinedCommands = names.filter(name => !isKnownMathCommand(name, needed.has('siunitx')));
     return {
         packages: MATH_PACKAGES.filter(p => needed.has(p.name)).map(p => ({ name: p.name, ...(p.options ? { options: p.options } : {}) })),
-        // (A name the generator defines for itself is written as its name in place: see GENERATOR_COMMAND.)
-        definitions: undefinedCommands.filter(name => !GENERATOR_COMMAND.test(name)).map(name => `\\providecommand{\\${name}}{\\texttt{\\textbackslash ${name}}}`),
         undefinedCommands,
     };
 }

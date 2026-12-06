@@ -16,7 +16,7 @@ import { documentShapeEscapingTests } from './documentShapeEscaping';
 import { wordRtfContentHardeningTests } from './wordRtfContentHardening';
 import { chartWritersHardeningTests } from './chartWritersHardening';
 import { picturesHardeningTests } from './picturesHardening';
-import { linkCommandTargetTests, markdownHtmlBlockTests, markdownLinkTextTests } from './activeContentHardening';
+import { latexMathCommandTests, linkCommandTargetTests, markdownHtmlBlockTests, markdownLinkTextTests } from './activeContentHardening';
 import { OfficeParser } from '../../src/OfficeParser';
 import { OfficeTemplate } from '../../src/OfficeTemplate';
 import { OfficeParserAST, OfficeWarningType } from '../../src/types';
@@ -5903,8 +5903,8 @@ async function latexHighlightSizeTests() {
         check(`latex (${label}): a line break followed by a highlight's name is left as it is`,
             lineBreak.tex.includes('\\begin{matrix} a \\\\ophlppppaa \\end{matrix}') && !lineBreak.tex.includes('textbackslash ophl'), lineBreak.tex.split('\n').filter(l => l.includes('ophl')).join(' | '));
         const near = await texWith('Text ==hi== and $\\ophlppppaab{x} + \\ophl$ end.\n', standalone);
-        check(`latex (${label}): names beside a highlight's (seven letters, none) keep their own definitions`,
-            near.tex.includes('\\providecommand{\\ophlppppaab}{\\texttt{\\textbackslash ophlppppaab}}') && near.tex.includes('\\providecommand{\\ophl}{\\texttt{\\textbackslash ophl}}') && near.tex.includes('$\\ophlppppaab{x} + \\ophl$'),
+        check(`latex (${label}): names beside a highlight's (seven letters, none) are written as their names, as any unknown name is`,
+            !near.tex.includes('\\providecommand{\\ophlppppaab}') && !near.tex.includes('\\providecommand{\\ophl}') && near.tex.includes('${\\texttt{\\textbackslash ophlppppaab}}{x} + {\\texttt{\\textbackslash ophl}}$'),
             near.tex.split('\n').filter(l => l.includes('ophl')).join(' | '));
         const argument = await texWith('A $\\frac\\ophlppppaa 2$ end.\n', standalone);
         check(`latex (${label}): a generator's name read as a command's argument is written as one argument`,
@@ -5915,8 +5915,8 @@ async function latexHighlightSizeTests() {
             && note.tex.includes('\\xdef\\opNotea{') && note.tex.includes('\\footnotemark[\\opNotea]') && note.warned.includes('\\\\opNotea'),
             `${note.tex.split('\n').filter(l => l.includes('opNote')).join(' | ')} ${note.warned}`);
         const nearNote = await texWith('Text $\\opNote + \\opNoteA$ end.\n', standalone);
-        check(`latex (${label}): names beside a note's number (no letters, a capital) keep their own definitions`,
-            nearNote.tex.includes('\\providecommand{\\opNote}{\\texttt{\\textbackslash opNote}}') && nearNote.tex.includes('\\providecommand{\\opNoteA}{\\texttt{\\textbackslash opNoteA}}') && nearNote.tex.includes('$\\opNote + \\opNoteA$'),
+        check(`latex (${label}): names beside a note's number (no letters, a capital) are written as their names, as any unknown name is`,
+            !nearNote.tex.includes('\\providecommand{\\opNote}') && !nearNote.tex.includes('\\providecommand{\\opNoteA}') && nearNote.tex.includes('${\\texttt{\\textbackslash opNote}} + {\\texttt{\\textbackslash opNoteA}}$'),
             nearNote.tex.split('\n').filter(l => l.includes('opNote')).join(' | '));
     }
 }
@@ -6499,6 +6499,7 @@ async function main() {
     await markdownHtmlBlockTests(check);
     await markdownLinkTextTests(check);
     await linkCommandTargetTests(check);
+    await latexMathCommandTests(check);
 
     console.log(`\n${failed === 0 ? '✓' : '✗'} Sanitization tests: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);

@@ -849,6 +849,54 @@ function isBlockedLatexMathCommand(name: string): boolean {
 }
 
 /**
+ * Commands whose argument is a label's name, which LaTeX writes to the `.aux` (`\label`) or looks up by
+ * name (`\ref`, `\eqref`, `\pageref`): see isLatexLabelArgument.
+ */
+const LATEX_LABEL_COMMANDS: ReadonlySet<string> = new Set(['label', 'ref', 'eqref', 'pageref']);
+
+/**
+ * Whether the text after a label command (from `at`, past spaces) is one braced name of letters, marks and
+ * digits of any script, spaces and `:._-+/*!?,;'()[]=|@`: no backslash, caret, brace or other character TeX
+ * expands or reads as notation, so the name LaTeX writes to the `.aux` and reads back is the name as typed.
+ * Stops at the first character outside the set: linear in the name.
+ */
+function isLatexLabelArgument(text: string, at: number): boolean {
+    let i = at;
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\n') i++;
+    if (text[i] !== '{') return false;
+    for (i++; i < text.length; i++) {
+        if (text[i] === '}') return true;
+        if (!LATEX_LABEL_CHARACTER.test(text[i])) return false;
+    }
+    return false;
+}
+
+/**
+ * Where the argument of a `\tag` or `\tag*` whose name ends at `at` ends (after its closing brace), when it is one
+ * braced group holding no `@` and no `^` at any depth; else -1. With no `@` the text is tokenized the same in the
+ * document and in the `.aux`, which LaTeX reads with `@` as a letter (`\@` cannot be written, so nothing joins the
+ * letters after it into one name); with no `^` no caret pair can form there, whatever expands to nothing. A
+ * backslash takes the character after it (`\{` is no brace). Linear in the argument.
+ */
+function plainTagArgumentEnd(text: string, at: number): number {
+    let i = at;
+    if (text[i] === '*') i++;
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\n') i++;
+    if (text[i] !== '{') return -1;
+    let depth = 0;
+    for (; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '@' || ch === '^') return -1;
+        if (ch === '\\') { i++; if (text[i] === '@' || text[i] === '^') return -1; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) return i + 1;
+    }
+    return -1;
+}
+
+const LATEX_LABEL_CHARACTER = /^[\p{L}\p{M}\p{N} :._\-+/*!?,;'()[\]=|@]$/u;
+
+/**
  * The outcome of {@link sanitizeLatexMath}. On success `latex` is ready to place between the math
  * delimiters (or, when `displayEnvironment` is set, to write bare as a display environment). On
  * failure `commands` names the refused commands; it is empty when the problem is structural.
@@ -867,6 +915,10 @@ export type LatexMathResult =
  * - no refused command ({@link LATEX_MATH_BLOCKED_COMMANDS}, {@link LATEX_MATH_BLOCKED_PREFIXES}),
  *   and no `^^` notation, which spells any character (including `\`) by its hex code and so would
  *   let a command past a textual scan;
+ * - a label's name (`\label`, `\ref`, `\eqref`, `\pageref`) is one braced group of letters, digits
+ *   and plain punctuation (see isLatexLabelArgument);
+ * - a tag's text (`\tag`, `\tag*`), which LaTeX writes to the `.aux` unexpanded and reads back, is one braced
+ *   group holding no `@` and no `^` at any depth (see plainTagArgumentEnd);
  * - braces balance, and every `\begin{env}` closes with a matching `\end{env}` at the same brace
  *   depth, using only math environments, so the formula cannot close a group or environment it
  *   did not open;
@@ -884,7 +936,14 @@ export type LatexMathResult =
 export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): LatexMathResult {
     const text = normalizeLatexInput(typeof source === 'string' ? source : '');
     const blocked = new Set<string>();
+    // TeX's `^^` notation gives any character by its code (`^^5c` a backslash, `^^7b` a brace; `^^^^` and
+    // `^^^^^^` in XeTeX and LuaTeX), and the `.tex` file is read with it.
     if (text.includes('^^')) blocked.add('^^');
+    // A tag's text is the one part of a formula LaTeX writes to a file as it stands and reads back: `\tag{X}` puts
+    // X into `\@currentlabel` unexpanded, a `\label` in the same display writes it to the `.aux`, and `\ref` typesets
+    // it from there, where `@` is a letter (`\@` and the letters after it are one name) and carets read as notation.
+    // Where its tag is used ends tagEnd: a tag inside one already read (`\tag{\tag{x}}`) is not read again.
+    let tagEnd = -1;
     let structural = false;
     let out = '';
     let braceDepth = 0;
@@ -909,6 +968,12 @@ export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): Lat
                 while (j < text.length && /[A-Za-z]/.test(text[j])) j++;
                 const name = text.slice(i + 1, j);
                 if (isBlockedLatexMathCommand(name)) blocked.add('\\' + name);
+                if (LATEX_LABEL_COMMANDS.has(name) && !isLatexLabelArgument(text, j)) blocked.add('\\' + name);
+                if (name === 'tag') {
+                    const end = j >= tagEnd ? plainTagArgumentEnd(text, j) : (/^\*?[ \t\n]*\{/.test(text.slice(j, j + 64)) ? tagEnd : -1);
+                    if (end < 0) blocked.add('\\tag');
+                    else tagEnd = Math.max(tagEnd, end);
+                }
                 if (name === 'begin' || name === 'end') {
                     let k = j;
                     while (k < text.length && /[ \t\n]/.test(text[k])) k++;

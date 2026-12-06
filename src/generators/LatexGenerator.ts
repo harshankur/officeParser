@@ -10,7 +10,7 @@ import { onDocumentPage } from '../utils/pageLimits.js';
 import { clampInt } from '../utils/numberUtils.js';
 import { ADMONITION_COLOR, decodeBase64, embedUrl, fillSheetRowGaps, hexColor, isHeaderRow, furnitureKind, lengthToPt, MIME_EXT, resolvePaper, resolveZipInstant, runningFurniture, sectionFurniture, sectionFurnitureIndex, sniffImageSize, toW3CDTF } from '../utils/officeGenUtils.js';
 import { pictureKindOf, pictureKindOfBase64, picturesOfKind } from '../utils/imageUtils.js';
-import { LatexMathPlan, LatexScripts, LatexUnicodePlan, LISTINGS_LANGUAGES, mathCommandsOf, planLatexMath, planLatexUnicode, withLatexMathMacros, withoutGeneratorCommands } from '../utils/latexUtils.js';
+import { LatexMathPlan, LatexScripts, LatexUnicodePlan, LISTINGS_LANGUAGES, mathCommandsOf, planLatexMath, planLatexUnicode, withLatexMathMacros, withoutUnknownCommands } from '../utils/latexUtils.js';
 import { escapeLatex, latexComment, latexSourceComment, sanitizeLatexImagePath, sanitizeLatexMath, sanitizeLatexUrl } from '../utils/sanitize.js';
 import { isSourceComment } from '../utils/commentUtils.js';
 import { contentHash, imageToTextPdf, newDecodeBudget } from '../utils/textPdf.js';
@@ -144,8 +144,12 @@ interface RenderContext {
     longtable: boolean;
     /** Display math is allowed (not in a moving argument). */
     display: boolean;
-    /** Inside a moving argument (heading, frame title): fragile commands take `\protect`, line breaks become spaces. */
-    moving: boolean;
+    /**
+     * Inside a moving argument (heading, caption, frame title, title block): fragile commands take `\protect`, line
+     * breaks become spaces. `'title'` for one with no short form (a frame title, the title block), where a formula
+     * is set with no plain text standing in for it wherever the argument is written.
+     */
+    moving: boolean | 'title';
     /**
      * Footnotes: written in place, as marks with deferred text (inside `tabular`), as marks whose text
      * follows the footnote they stand in (in a footnote's own text), in place in a `longtable` cell
@@ -397,6 +401,8 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
     /** Background colours the body boxes words in, as validated `RRGGBB` hex, each one's command defined once (see highlightRef). */
     private readonly highlights = new Set<string>();
     /** The control words the formulas written use, for the packages and definitions they need (see planLatexMath). */
+    /** How many formulas have been written live (see inlineMath): a caption holding one gets a short form. */
+    private liveFormulas = 0;
     private readonly mathCommands = new Set<string>();
     /** Every key the AST cites (found before rendering, for finding its bibliography), and those `\cite` wrote and `\bibitem` defined. */
     private readonly citationKeys = new Set<string>();
@@ -477,9 +483,9 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
             const titleBlock = this.titleBlock();
             tex = `${this.preamble(headerSetup, meta, unicode, math)}${carried ? `\n${carried}\n` : ''}\n\\begin{document}\n\n${[titleBlock, ...parts].filter(Boolean).join(BLOCK_SEPARATOR)}\n\n\\end{document}\n`;
         } else {
-            // \definecolor, \providecommand and filecontents* are legal in the body, so a fragment
-            // carries its own color definitions, math definitions and images.
-            tex = `${this.fragmentHeader(unicode, math)}\n${[carried, this.colorDefinitions().join('\n'), math.definitions.join('\n'), ...parts].filter(Boolean).join(BLOCK_SEPARATOR)}\n`;
+            // \definecolor and filecontents* are legal in the body, so a fragment carries its own color
+            // definitions and images.
+            tex = `${this.fragmentHeader(unicode, math)}\n${[carried, this.colorDefinitions().join('\n'), ...parts].filter(Boolean).join(BLOCK_SEPARATOR)}\n`;
         }
 
         const bundle = this.config.texConfig.bundle === true;
@@ -850,10 +856,14 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
         if (this.beamer) return '';
         const text = this.getNodeText(node).trim();
         if (!text || /^(figure|fig\.?|table|tab\.?|listing|chart|exhibit|abbildung|tabelle|tableau|tabla|figura)\s*[\dIVXivx]/i.test(text)) return '';
+        const formulasBefore = this.liveFormulas;
         const runs = (await this.withCtx({ moving: true, display: false, verbatim: false, sections: false, longtable: false }, async () => (await this.renderInline(this.inlineChildren(node))) + await this.notesFor(node))).trim();
         if (!runs) return '';
         this.uses.captionof = true;
-        return `${this.commentsBefore(node)}${this.anchorsFor(node, true)}\\captionof{${kind}}{${runs}}`;
+        // A caption holding a live formula has its text, escaped, as the short form a heading has: LaTeX writes the
+        // caption to the `.aux` (the list entry, and through nameref the label's name), and the short form stands in.
+        const plain = this.liveFormulas > formulasBefore ? escapeLatex(text, ' ').trim() : '';
+        return `${this.commentsBefore(node)}${this.anchorsFor(node, true)}\\captionof{${kind}}${plain ? `[{${plain}}]` : ''}{${runs}}`;
     }
 
     /**
@@ -1165,14 +1175,20 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
     private mathLatex(latex: string): string {
         const out = withLatexMathMacros(latex);
         mathCommandsOf(out, this.mathCommands);
-        // (A command named as one the generator defines for itself is another: written as its name, see GENERATOR_COMMAND.)
-        return withoutGeneratorCommands(out);
+        // (A command the generator does not know as math is written as its name, whatever the compile defines: see withoutUnknownCommands.)
+        return withoutUnknownCommands(out);
     }
 
     private inlineMath(source: string): string {
         this.uses.math = true;
-        const result = sanitizeLatexMath(source, 'inline');
-        if (result.ok) return result.latex ? `$${this.mathLatex(result.latex)}$` : '';
+        // (In a moving argument with no short form, `@` is refused too: LaTeX may write the argument to a file it
+        // reads back with `@` as a letter, where `\@` and the letters after it are one name.)
+        const result = this.ctx.moving === 'title' && source.includes('@') ? { ok: false as const, commands: ['@'] } : sanitizeLatexMath(source, 'inline');
+        if (result.ok) {
+            if (!result.latex) return '';
+            this.liveFormulas++;
+            return `$${this.mathLatex(result.latex)}$`;
+        }
         this.warn(OfficeWarningType.MATH_WRITTEN_AS_TEXT, { commands: result.commands });
         return `\\texttt{${escapeLatex(source, ' ')}}`;
     }
@@ -1182,6 +1198,8 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
         const result = sanitizeLatexMath(source, 'block');
         if (result.ok) {
             if (!result.latex) return '';
+            // (Counted as inlineMath counts: a caption whose note holds display math takes the short form too.)
+            this.liveFormulas++;
             const latex = this.mathLatex(result.latex);
             return result.displayEnvironment ? latex : `\\[\n${latex}\n\\]`;
         }
@@ -2194,7 +2212,7 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
         const override = await this.handleOnNode(heading);
         if (override === false) return '';
         if (typeof override === 'string') return override.trim();
-        return (await this.withCtx({ moving: true, display: false, verbatim: false, labels: false },
+        return (await this.withCtx({ moving: 'title', display: false, verbatim: false, labels: false },
             async () => (await this.headingRuns(heading, this.hasUniformFormatting(heading, f => f?.bold === true))) + await this.notesFor(heading))).trim();
     }
 
@@ -2541,7 +2559,7 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
     private async renderTitleFields(block: TitleBlock): Promise<{ title: string; subtitle: string; author: string; institute: string; date: string }> {
         const field = async (node: OfficeContentNode | undefined): Promise<string> => {
             if (!node) return '';
-            return this.withCtx({ moving: true, display: false, verbatim: false, sections: false, labels: false, longtable: false, notes: 'omit' }, async () => {
+            return this.withCtx({ moving: 'title', display: false, verbatim: false, sections: false, labels: false, longtable: false, notes: 'omit' }, async () => {
                 const runs = await this.headingRuns(node, this.hasUniformFormatting(node, fmt => fmt?.bold === true));
                 const notes: OfficeContentNode[] = [];
                 const collect = (n: OfficeContentNode) => { if (n.notes) appendAll(notes, n.notes); n.children?.forEach(collect); };
@@ -2665,16 +2683,6 @@ export class LatexGenerator extends BaseGenerator<'tex'> {
         lines.push(...this.colorDefinitions());
         if (headerSetup) lines.push(headerSetup);
         lines.push(...this.unicodeLines(unicode));
-        if (math.definitions.length) {
-            // Made at the start of the document, after every package's own definitions (a command one
-            // of them defines keeps its meaning); the LaTeX parser reads the formulas as written.
-            lines.push(
-                '% Math commands no package loaded here defines, each printed as its name until you define it (or load its package).',
-                '\\AtBeginDocument{%',
-                ...math.definitions.map(d => `  ${d}%`),
-                '}',
-            );
-        }
         if (meta.title) lines.push(meta.title);
         return lines.join('\n') + '\n';
     }

@@ -3821,11 +3821,12 @@ c &= d
     const dialectWarnings: any[] = [];
     const dialect = await OfficeParser.parseOffice(Buffer.from('Reals $x \\in \\R^n$, $\\lang a, b \\rang$, $\\Rightarrow \\Reals$ and $\\zork{x}$.'), { fileType: 'md' } as any);
     const dialectTex = (await dialect.to('tex', { onWarning: (w: any) => dialectWarnings.push(w) } as any)).value as string;
-    assert.ok(dialectTex.includes('$x \\in \\mathbb{R}^n$, $\\langle a, b \\rangle$, $\\Rightarrow \\mathbb{R}$ and $\\zork{x}$')
-        && dialectTex.includes('\\AtBeginDocument{%\n  \\providecommand{\\zork}{\\texttt{\\textbackslash zork}}%\n}'), 'TEX: KaTeX macros written as LaTeX; an unknown command prints its name');
+    // (The unknown command is written as its name in the formula, whatever the compile defines under it: no definition in the preamble.)
+    assert.ok(dialectTex.includes('$x \\in \\mathbb{R}^n$, $\\langle a, b \\rangle$, $\\Rightarrow \\mathbb{R}$ and ${\\texttt{\\textbackslash zork}}{x}$')
+        && !dialectTex.includes('\\AtBeginDocument') && !dialectTex.includes('\\providecommand{\\zork}'), 'TEX: KaTeX macros written as LaTeX; an unknown command prints its name');
     assert.deepStrictEqual(dialectWarnings.map(w => [w.code, w.details?.feature]), [['CONTENT_NOT_REPRESENTABLE', 'math commands no package the output loads defines (\\zork), each printed as its name']], 'TEX: the unknown math command is reported');
     const dialectAgain = (await (await OfficeParser.parseOffice(Buffer.from(dialectTex), { fileType: 'tex' } as any)).to('tex', { onWarning: () => {} } as any)).value as string;
-    assert.strictEqual(dialectAgain, dialectTex, 'TEX round trip: the math definitions and rewritten macros are a fixed point');
+    assert.strictEqual(dialectAgain, dialectTex, 'TEX round trip: the unknown command written as its name and the rewritten macros are a fixed point');
 
     // \bibliography and \printbibliography print the cited entries of the .bib database (the project's
     // .bbl when it ships one, as compiling reads it); a key with no entry, or a database the parser

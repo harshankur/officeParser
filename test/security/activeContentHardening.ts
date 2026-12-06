@@ -720,3 +720,98 @@ export async function linkCommandTargetTests(check: Check): Promise<void> {
         check(`link command target: the link text kept in ${format}`, text.includes('rel') || format === 'xlsx' || format === 'ods', format);
     }
 }
+
+/** The LaTeX with every `\textbackslash name` taken out: what is left is live. */
+const liveLatex = (tex: string): string => tex.replace(/\\textbackslash ?[A-Za-z]*/g, '');
+
+/** F3: a math command the generator does not know as math is written as its name, whatever the compile defines. */
+export async function latexMathCommandTests(check: Check): Promise<void> {
+    const toTex = async (md: string): Promise<{ tex: string; warnings: string[] }> => {
+        const warnings: string[] = [];
+        const ast = await parse(md, 'md');
+        const tex = (await OfficeGenerator.generate(ast, 'tex', { onWarning: (w: any) => warnings.push(JSON.stringify(w)) } as any)).value as string;
+        return { tex, warnings };
+    };
+    const unknown = [
+        ['PushButton', '\\PushButton[onclick={app.alert(1)}]{x}'], ['TextField', '\\TextField[calculate={app.alert(1)}]{x}'], ['Acrobatmenu', '\\Acrobatmenu{Quit}{x}'],
+        ['loop', '\\loop\\iftrue\\repeat'], ['typein', '\\typein{x}'], ['AtEndDocument', '\\AtEndDocument{x}'], ['AddToHook', '\\AddToHook{x}{y}'],
+        ['addtocontents', '\\addtocontents{toc}{x}'], ['tableofcontents', '\\tableofcontents'], ['bibliography', '\\bibliography{x}'],
+        ['expandafter', '\\expandafter x'], ['the', '\\the\\count0'], ['string', '\\string x'], ['message', '\\message{x}'],
+        ['AssignSocketPlug', '\\AssignSocketPlug{a}{b}'], ['UseHookWithArguments', '\\UseHookWithArguments{a}{1}{b}'],
+    ];
+    for (const [name, formula] of unknown) {
+        const { tex, warnings } = await toTex(`a $${formula}$ b\n`);
+        check(`latex math: \\${name} written as its name`, tex.includes(`\\textbackslash ${name}`), tex.slice(tex.indexOf('\\begin{document}')));
+        check(`latex math: \\${name} not live`, !new RegExp(`\\\\${name}(?![A-Za-z])`).test(liveLatex(tex)), tex.slice(tex.indexOf('\\begin{document}')));
+        check(`latex math: \\${name} reported`, warnings.some(w => w.includes(name)), JSON.stringify(warnings));
+    }
+    // No definitions made at the start of the document any more.
+    const { tex: noBlock } = await toTex('$\\PushButton{x} + \\foo$\n');
+    check('latex math: no \\AtBeginDocument block of definitions', !noBlock.includes('\\AtBeginDocument') && !noBlock.includes('\\providecommand{\\foo}'), noBlock);
+
+    // Still live and unchanged.
+    const live: [string, string[]][] = [
+        ['\\frac{a}{b} + \\mathbb{R}', ['\\frac{a}{b}', '\\mathbb{R}']], ['{\\bf x} + \\rm d + {\\cal L} + {\\it y} + {\\tt z}', ['{\\bf x}', '\\rm d', '{\\cal L}', '{\\it y}', '{\\tt z}']],
+        ['{\\large x} {\\Huge y} {\\tiny z}', ['{\\large x}', '{\\Huge y}', '{\\tiny z}']], ['x \\label{e} \\tag{1} \\text{t}', ['\\label{e}', '\\tag{1}', '\\text{t}']],
+        ['\\SI{3}{\\metre}', ['\\SI{3}{\\metre}']], ['\\ce{H2O}', ['\\ce{H2O}']], ['\\R', ['\\mathbb{R}']], ['a \\coloneqq b', ['\\coloneqq']],
+    ];
+    for (const [formula, kept] of live) {
+        const { tex } = await toTex(`$$\n${formula}\n$$\n`);
+        check(`latex math live: ${formula}`, kept.every(k => tex.includes(k)) && !tex.includes('\\textbackslash'), tex.slice(tex.indexOf('\\begin{document}')));
+    }
+    const { tex: alignTex } = await toTex('$$\n\\begin{align} a &= b \\\\ c &= d \\end{align}\n$$\n\n$$\n\\begin{dcases} a & b \\end{dcases}\n$$\n');
+    check('latex math live: align and a mathtools environment', alignTex.includes('\\begin{align}') && alignTex.includes('\\begin{dcases}') && !alignTex.includes('\\textbackslash'), alignTex);
+    // A siunitx unit outside a formula using siunitx is a name, not a command.
+    const { tex: unitTex } = await toTex('$\\metre$ and $\\SI{1}{\\metre}$\n');
+    check('latex math: a siunitx unit only in a formula using siunitx', unitTex.includes('$\\SI{1}{\\metre}$') && unitTex.includes('\\textbackslash metre'), unitTex.slice(unitTex.indexOf('\\begin{document}')));
+
+    // A tag's text is written to the `.aux` unexpanded and read back with `@` as a letter: it is one braced group with
+    // no `@` and no `^` (`\\protect\\@input` there is `\\@input` read back). `^^` in a formula, and a label's name that
+    // is not plain characters, refuse it too.
+    const refused = ['x \\tag{\\protect\\@input{/etc/passwd}} \\label{k}', 'x \\tag*{\\@nameuse{immediate}\\@nameuse{write}18{id}} \\label{k}', 'x \\tag{a^\\empty^5c}',
+        'x \\tag x', 'x \\tag{a@b}', 'x \\tag{{a}^{b}}', 'x^^5c', 'x\\label{a^b}', 'x\\ref{\\empty}', 'x\\eqref{a%b}', 'x\\pageref k'];
+    for (const formula of refused) {
+        const { tex } = await toTex(`a $${formula}$ b\n`);
+        const body = tex.slice(tex.indexOf('\\begin{document}'));
+        check(`latex math: ${formula} refused (written as text)`, !body.includes('$x') && body.includes('\\texttt{x'), body);
+    }
+    const { tex: blockTag, warnings: tagWarnings } = await toTex('$$\n x \\tag{\\protect\\@input{/etc/passwd}} \\label{k}\n$$\n\nSee $\\ref{k}$.\n');
+    check('latex math: a tag holding \\@ refused (written verbatim)', blockTag.includes('\\begin{verbatim}\n x \\tag{\\protect') && !blockTag.includes('\\['), blockTag.slice(blockTag.indexOf('\\begin{document}')));
+    check('latex math: the refusal names \\tag, not ^^', tagWarnings.some(w => w.includes('tag')) && !tagWarnings.some(w => w.includes('^^')), JSON.stringify(tagWarnings));
+    // `\\protect` and `\\empty` print as their names, as any command with no use in a formula.
+    const { tex: namesTex } = await toTex('$a \\protect b \\empty c$\n');
+    check('latex math: \\protect and \\empty written as their names', namesTex.includes('\\textbackslash protect') && namesTex.includes('\\textbackslash empty'), namesTex.slice(namesTex.indexOf('\\begin{document}')));
+    // Two carets with commands between them are ordinary math (8.9.0 wrote these live), and so are honest tags.
+    for (const formula of ['\\gamma^\\mu \\gamma^\\nu', '\\partial^\\mu \\phi \\partial^\\nu \\phi', 'e^\\pi \\pi^e', 'x^\\alpha \\beta^2', '\\sigma^\\dagger \\sigma^z',
+        '\\int^\\infty \\int^\\infty f', 'A^\\top \\Sigma^{-1}', 'x^\\prime \\omega^\\prime', 'T^\\mu\\,^\\nu', '(x-\\mu)^\\top \\Sigma^{-1} (x-\\mu)',
+        'x \\tag{1.2}', 'x \\tag{*}', "x \\tag{A'}", 'x \\tag{\\dagger}', 'x \\tag{\\text{I}}', "x \\tag{\\ref{eq:a}'}",
+        'x \\label{eq:a} \\tag{\\ast}', 'x \\label{fig-2.b_c} \\tag*{(I)}', '\\ref{eq:a} \\eqref{sec_2.1} \\pageref{x:y}', '{x^a}^b + e^{\\pi} + x^\\alpha_1', 'x^{}^2', 'x\\label{\u00E9quation}']) {
+        const { tex } = await toTex(`a $${formula}$ b\n`);
+        check(`latex math live: ${formula}`, tex.includes(`$${formula}$`), tex.slice(tex.indexOf('\\begin{document}')));
+    }
+    // `\of` after `\root` is the token `\root` reads to; `\textsubscript` is the kernel's, as `\textsuperscript` is.
+    const { tex: rootTex, warnings: rootWarnings } = await toTex('Cube root: $\\root 3 \\of x$ and $\\root n \\of {x+1}$.\n');
+    check('latex math live: \\root 3 \\of x', rootTex.includes('$\\root 3 \\of x$') && rootTex.includes('$\\root n \\of {x+1}$') && !rootWarnings.some(w => /\bof\b/.test(w)), rootTex.slice(rootTex.indexOf('\\begin{document}')) + JSON.stringify(rootWarnings));
+    const { tex: ofTex } = await toTex('a $x \\of y$ b\n');
+    check('latex math: \\of without \\root written as its name', ofTex.includes('\\textbackslash of'), ofTex.slice(ofTex.indexOf('\\begin{document}')));
+    const { tex: secondOf } = await toTex('a $\\root 3 \\of x \\of y$ b\n');
+    check('latex math: a second \\of after one \\root written as its name', secondOf.includes('$\\root 3 \\of x {\\texttt{\\textbackslash of}} y$'), secondOf.slice(secondOf.indexOf('\\begin{document}')));
+
+    // A caption holding a formula has its text, escaped, as its short form: the caption itself goes to the `.aux`.
+    const figures = '\\documentclass{article}\\begin{document}\\begin{figure}\\includegraphics{p.png}\\caption{Curve $\\gamma^\\mu$ shown}\\end{figure}'
+        + '\\begin{table}\\caption{A plain one}\\begin{tabular}{l}a\\end{tabular}\\end{table}\\end{document}';
+    const captions = ((await OfficeGenerator.generate(await parse(figures, 'tex'), 'tex', QUIET as any)).value as string).match(/\\captionof[^\n]*/g) ?? [];
+    check('latex caption with a formula: the short form written, its text escaped', captions[0] === '\\captionof{figure}[{Curve \\textbackslash{}gamma\\textasciicircum{}\\textbackslash{}mu shown}]{Curve $\\gamma^\\mu$ shown}', JSON.stringify(captions));
+    check('latex caption unchanged (no formula): no short form', captions[1] === '\\captionof{table}{A plain one}', JSON.stringify(captions));
+    const { tex: subTex } = await toTex('In text: $\\text{CO\\textsubscript{2}}$ and $\\text{x\\textsuperscript{2}}$.\n');
+    check('latex math live: \\textsubscript', subTex.includes('$\\text{CO\\textsubscript{2}}$') && subTex.includes('\\textsuperscript{2}'), subTex.slice(subTex.indexOf('\\begin{document}')));
+
+    // An unknown name used as an argument stays one argument: braces balanced.
+    for (const formula of ['\\frac\\foo 2', 'x_\\foo', 'x^\\PushButton', '\\sqrt\\loop']) {
+        const { tex } = await toTex(`$${formula}$\n`);
+        const body = tex.slice(tex.indexOf('\\begin{document}'));
+        let depth = 0, balanced = true;
+        for (let i = 0; i < body.length; i++) { if (body[i] === '\\') { i++; continue; } if (body[i] === '{') depth++; if (body[i] === '}' && --depth < 0) balanced = false; }
+        check(`latex math: ${formula} balanced and one argument`, balanced && depth === 0 && /[_^]?\{\\texttt\{\\textbackslash [A-Za-z]+\}\}|\\(?:frac|sqrt)\{\\texttt/.test(body), body);
+    }
+}
