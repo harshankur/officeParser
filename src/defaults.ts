@@ -8,6 +8,17 @@ export const DEFAULT_PDF_CMAP_URL = typeof __SLIM__ !== 'undefined' && __SLIM__ 
 /** The folder of pdf.js's image decoders the non-slim builds fall back to in the browser (see `pdfDecoderUrl`). Empty in the slim builds. */
 export const DEFAULT_PDF_DECODER_URL = typeof __SLIM__ !== 'undefined' && __SLIM__ ? '' : `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/wasm/`;
 
+/** The Chart.js version the default chart script address names: the copy the docs site serves (docs/vendor). */
+export const CHART_JS_VERSION = '4.5.1';
+/** The chart script address the non-slim builds write by default: the exact file of CHART_JS_VERSION, never `latest`. */
+export const DEFAULT_CHART_JS_SRC = `https://cdn.jsdelivr.net/npm/chart.js@${CHART_JS_VERSION}/dist/chart.umd.min.js`;
+/**
+ * The Subresource Integrity value of DEFAULT_CHART_JS_SRC: the SHA-384 of the npm package's
+ * `dist/chart.umd.min.js`, the file docs/vendor holds. A page written with the default address loads only
+ * those bytes.
+ */
+export const DEFAULT_CHART_JS_INTEGRITY = 'sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ';
+
 /**
  * The default regex used for identifying sentence boundaries.
  * When this default is used, the generator employs a high-fidelity "robust"
@@ -156,7 +167,7 @@ export const DEFAULT_TEMPLATE_CONFIG: Required<Pick<TemplateConfig, 'delimiters'
  */
 const DEFAULT_HTML_GENERATOR_CONFIG: DeepRequired<HtmlGeneratorConfig> = {
     standalone: true,
-    chartJsSrc: typeof __SLIM__ !== 'undefined' && __SLIM__ ? '' : 'https://cdn.jsdelivr.net/npm/chart.js',
+    chartJsSrc: typeof __SLIM__ !== 'undefined' && __SLIM__ ? '' : DEFAULT_CHART_JS_SRC,
     containerWidth: 'auto',
     customCss: '',
     injections: {

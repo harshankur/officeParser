@@ -16,7 +16,7 @@ import { documentShapeEscapingTests } from './documentShapeEscaping';
 import { wordRtfContentHardeningTests } from './wordRtfContentHardening';
 import { chartWritersHardeningTests } from './chartWritersHardening';
 import { picturesHardeningTests } from './picturesHardening';
-import { latexMathCommandTests, linkCommandTargetTests, markdownHtmlBlockTests, markdownLinkTextTests } from './activeContentHardening';
+import { chartScriptAddressTests, latexMathCommandTests, linkCommandTargetTests, markdownHtmlBlockTests, markdownLinkTextTests } from './activeContentHardening';
 import { OfficeParser } from '../../src/OfficeParser';
 import { OfficeTemplate } from '../../src/OfficeTemplate';
 import { OfficeParserAST, OfficeWarningType } from '../../src/types';
@@ -6500,6 +6500,7 @@ async function main() {
     await markdownLinkTextTests(check);
     await linkCommandTargetTests(check);
     await latexMathCommandTests(check);
+    await chartScriptAddressTests(check);
 
     console.log(`\n${failed === 0 ? '✓' : '✗'} Sanitization tests: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);

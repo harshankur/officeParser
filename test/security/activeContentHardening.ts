@@ -815,3 +815,26 @@ export async function latexMathCommandTests(check: Check): Promise<void> {
         check(`latex math: ${formula} balanced and one argument`, balanced && depth === 0 && /[_^]?\{\\texttt\{\\textbackslash [A-Za-z]+\}\}|\\(?:frac|sqrt)\{\\texttt/.test(body), body);
     }
 }
+
+/** F5: the chart script's default address names an exact file, written with its integrity value. */
+export async function chartScriptAddressTests(check: Check): Promise<void> {
+    const fs = require('fs') as typeof import('fs');
+    const { createHash } = require('crypto') as typeof import('crypto');
+    const { CHART_JS_VERSION, DEFAULT_CHART_JS_INTEGRITY, DEFAULT_CHART_JS_SRC } = require('../../src/defaults') as typeof import('../../src/defaults');
+    const vendored = path.join(__dirname, '..', '..', 'docs', 'vendor', `chart.js-${CHART_JS_VERSION}`, 'chart.umd.min.js');
+    check('chart script: the default names the pinned version and file', DEFAULT_CHART_JS_SRC === `https://cdn.jsdelivr.net/npm/chart.js@${CHART_JS_VERSION}/dist/chart.umd.min.js`, DEFAULT_CHART_JS_SRC);
+    check('chart script: the vendored copy of that version exists', fs.existsSync(vendored), vendored);
+    const digest = fs.existsSync(vendored) ? `sha384-${createHash('sha384').update(fs.readFileSync(vendored)).digest('base64')}` : '';
+    check('chart script: the integrity value is the vendored file\'s SHA-384', digest === DEFAULT_CHART_JS_INTEGRITY, `${digest} vs ${DEFAULT_CHART_JS_INTEGRITY}`);
+
+    const chartFile = fs.readFileSync(path.join(__dirname, '..', 'files', 'charts', 'word-charts.docx'));
+    const html = async (extra: object, parse: object = {}): Promise<string> =>
+        (await (await OfficeParser.parseOffice(chartFile, { extractAttachments: true, ...QUIET, ...parse } as any)).to('html', { ...QUIET, ...extra } as any)).value as string;
+    const scriptTags = (page: string) => page.match(/<script src="[^"]*"[^>]*><\/script>/g) ?? [];
+    const byDefault = scriptTags(await html({}));
+    check('chart script: the default tag carries the address, integrity and crossorigin', byDefault.length === 1 && byDefault[0] === `<script src="${DEFAULT_CHART_JS_SRC}" integrity="${DEFAULT_CHART_JS_INTEGRITY}" crossorigin="anonymous"></script>`, JSON.stringify(byDefault));
+    const hostSet = scriptTags(await html({ htmlConfig: { chartJsSrc: 'https://cdn.example/chart.js?a=1&b="x"><script>alert(1)</script>' } }));
+    check('chart script: a host address escaped and written alone', hostSet.length === 1 && hostSet[0] === '<script src="https://cdn.example/chart.js?a=1&amp;b=&quot;x&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"></script>', JSON.stringify(hostSet));
+    const offline = await html({}, { allowRemoteAssets: false });
+    check('chart script: no tag with allowRemoteAssets false', scriptTags(offline).length === 0 && !offline.includes('jsdelivr'), JSON.stringify(scriptTags(offline)));
+}

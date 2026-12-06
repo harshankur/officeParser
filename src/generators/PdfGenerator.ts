@@ -144,13 +144,13 @@ export class PdfGenerator extends BaseGenerator<'pdf'> {
             // document, and `networkidle0` would otherwise fetch every URL it references
             // (external images, stylesheets, etc.) from this host, reaching internal
             // services or a cloud metadata endpoint (169.254.169.254). Intercept requests
-            // and allow only inline data/blob URIs and the configured chart CDN; abort every
-            // other remote fetch.
-            const allowedHosts = new Set<string>();
+            // and allow only inline data/blob URIs and the configured chart script's own
+            // address (not every path on its host); abort every other remote fetch.
+            const allowedUrls = new Set<string>();
             try {
                 const chartSrc = this.config.htmlConfig?.chartJsSrc;
-                if (chartSrc) allowedHosts.add(new URL(chartSrc).host);
-            } catch { /* no or invalid chart CDN configured */ }
+                if (chartSrc) allowedUrls.add(new URL(chartSrc).href);
+            } catch { /* no or invalid chart script address configured */ }
 
             let blockedRemoteResource = false;
             await page.setRequestInterception(true);
@@ -160,7 +160,7 @@ export class PdfGenerator extends BaseGenerator<'pdf'> {
                     return req.continue().catch(() => { /* request already handled */ });
                 }
                 try {
-                    if (allowedHosts.has(new URL(url).host)) {
+                    if (allowedUrls.has(new URL(url).href)) {
                         return req.continue().catch(() => { /* request already handled */ });
                     }
                 } catch { /* unparseable URL: fall through and block */ }

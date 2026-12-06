@@ -1626,7 +1626,8 @@ export interface HtmlGeneratorConfig {
     standalone?: boolean | StandaloneConfig;
     /**
      * URL for the Chart.js library to use when 'includeCharts' is true.
-     * Defaults to 'https://cdn.jsdelivr.net/npm/chart.js'.
+     * Defaults to 'https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js', written with its
+     * `integrity` value and `crossorigin="anonymous"`; an address you set is written alone.
      */
     chartJsSrc?: string;
     /**

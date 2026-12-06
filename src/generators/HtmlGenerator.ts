@@ -7,6 +7,7 @@ import { BaseGenerator } from './BaseGenerator.js';
 import { utf8Length } from '../utils/repeatUtils.js';
 import { checkAbortSignal } from '../utils/errorUtils.js';
 import { base64ByteLength, documentLanguage, fillSheetRowGaps, isHeaderRow, resolveEmbed, writableSpacing } from '../utils/officeGenUtils.js';
+import { DEFAULT_CHART_JS_INTEGRITY, DEFAULT_CHART_JS_SRC } from '../defaults.js';
 import { escapeHtml, isSafeHtmlAttributeName, isSafeStyleMapTag, sanitizeCommentText, sanitizeCssValue, sanitizeUrl, sanitizeImageUrl, serializeForInlineScript } from '../utils/sanitize.js';
 import { isDefaultHighlight } from '../utils/colorUtils.js';
 import { cssListMarker } from '../utils/listMarkers.js';
@@ -627,7 +628,11 @@ export class HtmlGenerator extends BaseGenerator<'html'> {
         const inj = this.config.htmlConfig.injections;
         const headInjectionsOn = sa.document && sa.headInjections;
         // Chart.js is loaded only for a page that draws a chart: one without fetches and runs no script.
-        const chartScriptTag = (sa.scripts && this.config.includeCharts && this.chartsDrawn > 0) ? `<script src="${this.config.htmlConfig.chartJsSrc}"></script>` : '';
+        // The default address with its integrity value, so the page runs only the pinned file; an address the host
+        // set, which it vouches for, alone.
+        const chartJsSrc = this.config.htmlConfig.chartJsSrc;
+        const chartIntegrity = chartJsSrc === DEFAULT_CHART_JS_SRC ? ` integrity="${DEFAULT_CHART_JS_INTEGRITY}" crossorigin="anonymous"` : '';
+        const chartScriptTag = (sa.scripts && this.config.includeCharts && this.chartsDrawn > 0) ? `<script src="${escapeHtml(chartJsSrc)}"${chartIntegrity}></script>` : '';
         const spreadsheetScriptOut = sa.scripts ? spreadsheetScript : '';
 
         // The document's language where it has one; none where it is unknown, as DOCX, ODT and PDF output write
