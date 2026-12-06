@@ -3485,15 +3485,16 @@ async function testLatexParsing(): Promise<void> {
     assert.strictEqual(pAst.type, 'tex', 'TEX project: a zip with a LaTeX main file is detected as tex');
     assert.ok(collectAllNodes(pAst).some(n => n.type === 'heading' && n.text === 'Intro'), 'TEX project: \\input resolved relative to the main file');
     const pImg = collectAllNodes(pAst).find(n => n.type === 'image')!;
-    assert.strictEqual((pImg.metadata as any).attachmentName, 'paper/img/logo.png', 'TEX project: image found through \\graphicspath');
-    assert.deepStrictEqual(pAst.attachments.map(a => [a.name, a.mimeType]), [['paper/img/logo.png', 'image/png']], 'TEX project: image extracted as an attachment');
+    // (An attachment's name is the file's own name, safe to use as one: its folder in the project is not part of it.)
+    assert.strictEqual((pImg.metadata as any).attachmentName, 'logo.png', 'TEX project: image found through \\graphicspath');
+    assert.deepStrictEqual(pAst.attachments.map(a => [a.name, a.mimeType]), [['logo.png', 'image/png']], 'TEX project: image extracted as an attachment');
     // The shipped samples: test.tex (the visualizer's LaTeX sample) carries the image it shows, and
     // latex-project.zip holds the same document with the image as a file.
     const sample = await OfficeParser.parseOffice(path.join(__dirname, 'files/latex-project.zip'), { extractAttachments: true } as any);
     const loneWarnings: any[] = [];
     const lone = await OfficeParser.parseOffice(path.join(__dirname, 'files/test.tex'), { extractAttachments: true, onWarning: (w: any) => loneWarnings.push(w) } as any);
     assert.strictEqual(sample.type, 'tex', 'TEX project: latex-project.zip is LaTeX');
-    assert.deepStrictEqual(sample.attachments.map(a => [a.name, a.mimeType]), [['images/image.jpg', 'image/jpeg']], 'TEX project: the sample image is attached');
+    assert.deepStrictEqual(sample.attachments.map(a => [a.name, a.mimeType]), [['image.jpg', 'image/jpeg']], 'TEX project: the sample image is attached');
     assert.deepStrictEqual(lone.attachments.map(a => [a.mimeType, a.data === sample.attachments[0].data]), [['image/jpeg', true]], 'TEX sample: test.tex carries the very image the project zip holds as a file');
     assert.ok(!loneWarnings.some(w => ['LATEX_FILE_NOT_FOUND', 'LATEX_CONSTRUCT_NOT_INTERPRETED'].includes(w.code)), `TEX sample: test.tex reads with no missing file or uninterpreted construct (${loneWarnings.map(w => w.code).join(', ')})`);
     // Identical but for the image's name.

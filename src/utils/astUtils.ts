@@ -1,3 +1,4 @@
+import { makeAttachmentNamesSafe } from './attachmentNames.js';
 import { boundRepeatedValues } from './repeatUtils.js';
 import { OfficeGenerator } from '../OfficeGenerator.js';
 import { CanonicalFormat, ConversionResult, GeneratorConfig, OfficeAttachment, OfficeAuxiliaryContent, OfficeContentNode, OfficeMetadata, OfficeParserAST, OfficeParserConfig, SupportedDestination, SupportedFileType } from '../types.js';
@@ -23,6 +24,9 @@ export function createAST(
     config: OfficeParserConfig,
     auxiliary: OfficeAuxiliaryContent | undefined,
 ): OfficeParserAST {
+    // Over everything the parser built, once it is built: attachment names made safe to use as file names,
+    // on the attachments and the nodes naming them alike (see makeAttachmentNamesSafe).
+    makeAttachmentNamesSafe([content, auxiliary?.headers, auxiliary?.footers, auxiliary?.slideMasters, auxiliary?.outline], attachments);
     // Last, over everything the parser built: values a definition gave many nodes are bounded in all.
     boundRepeatedValues([content, auxiliary?.headers, auxiliary?.footers, auxiliary?.slideMasters, auxiliary?.outline], attachments, config);
     return {

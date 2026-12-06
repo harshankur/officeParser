@@ -838,3 +838,82 @@ export async function chartScriptAddressTests(check: Check): Promise<void> {
     const offline = await html({}, { allowRemoteAssets: false });
     check('chart script: no tag with allowRemoteAssets false', scriptTags(offline).length === 0 && !offline.includes('jsdelivr'), JSON.stringify(scriptTags(offline)));
 }
+
+/** F6: attachment names are safe to use as file names, unique, and still found by the nodes naming them. */
+export async function attachmentNameTests(check: Check): Promise<void> {
+    const { safeAttachmentName } = require('../../src/utils/attachmentNames') as typeof import('../../src/utils/attachmentNames');
+    const cases: [string, string][] = [
+        ['image1.png', 'image1.png'], ['..\\..\\PWNwin.exe', 'PWNwin.exe'], ['sub/../../PWNup.png', 'PWNup.png'], ['.htaccess', 'htaccess'],
+        ['CON.png', '_CON.png'], ['lpt9', '_lpt9'], ['nul.tar.gz', '_nul.tar.gz'], ['C:evil.png', 'C_evil.png'], ['PWN\nnl.png', 'PWN_nl.png'],
+        ['\u202Egnp.exe', '_gnp.exe'], ['$(id).png', '__id_.png'], ['`id`.png', '_id_.png'], ['|calc.png', '_calc.png'],
+        ['-rf.png', 'rf.png'], ['PWN;rm -rf.png', 'PWN_rm -rf.png'], ['PWN trailing. ', 'PWN trailing'], ['a\u0000b.png', 'a_b.png'],
+        ['CON .png', '_CON .png'], ['con  .txt', '_con  .txt'], ['COM\u00B9.png', '_COM\u00B9.png'], ['COM\u00B2', '_COM\u00B2'], ['LPT\u00B3.dat', '_LPT\u00B3.dat'],
+        ['COM0.png', '_COM0.png'], ['LPT0', '_LPT0'], ['Aux.', '_Aux'], ['COM10.png', 'COM10.png'], ['CONIN$', 'CONIN_'], ['console.png', 'console.png'],
+        ['\u65E5\u672C\u8A9E\u306E\u56F3.png', '\u65E5\u672C\u8A9E\u306E\u56F3.png'], ['caf\u00E9 \u00E9.jpg', 'caf\u00E9 \u00E9.jpg'], ['...', 'attachment'], ['.png', 'png'], ['///', 'attachment'], ['$$$', '___'],
+    ];
+    for (const [name, expected] of cases) check(`attachment name ${JSON.stringify(name)} made safe`, safeAttachmentName(name) === expected, JSON.stringify(safeAttachmentName(name)));
+    const long = safeAttachmentName(`${'\u00E9'.repeat(300)}.png`);
+    check('attachment name: at most 255 bytes, its extension kept', Buffer.byteLength(long) <= 255 && long.endsWith('.png') && !long.includes('\uFFFD'), `${Buffer.byteLength(long)} ${long.slice(-10)}`);
+    // In linear time, up to the longest name a ZIP entry may have.
+    for (const [label, name] of [['dots inside', (n: number) => `a${'.'.repeat(n)}b.png`], ['dots and spaces inside', (n: number) => `a${'. '.repeat(n / 2)}!.png`], ['dots at the end', (n: number) => `a${'.'.repeat(n)}`]] as const) {
+        const timed = await linearIn(65_000, n => safeAttachmentName(name(n)));
+        check(`attachment name (${label}): in linear time`, timed.ok, timed.detail);
+    }
+
+    // The extension is made safe as the name is; names are unique as a case-insensitive file system has them,
+    // and a numbered name keeps within 255 bytes; every node naming one follows.
+    const { makeAttachmentNamesSafe, safeAttachmentExtension } = require('../../src/utils/attachmentNames') as typeof import('../../src/utils/attachmentNames');
+    for (const [extension, expected] of [['png', 'png'], ['<script>', '_script_'], ['p$(id)g', 'p__id_g'], ['\u202Egnp', '_gnp'], ['PnG ', 'PnG'], ['a b', 'a b'], ['.tar.gz', 'tar.gz']] as const) {
+        check(`attachment extension ${JSON.stringify(extension)} made safe`, safeAttachmentExtension(extension) === expected, JSON.stringify(safeAttachmentExtension(extension)));
+    }
+    const longStem = 'a'.repeat(300);
+    const attachments = [{ name: 'Pic.png', extension: 'png' }, { name: 'pic.PNG', extension: 'PNG' }, { name: `${longStem}.png`, extension: 'png' }, { name: `${longStem}!.png`, extension: 'png' }, { name: 'x.<s>', extension: '<s>' }] as any[];
+    const nodes = attachments.map(a => ({ type: 'image', metadata: { attachmentName: a.name } })) as any[];
+    makeAttachmentNamesSafe([nodes], attachments);
+    const named = attachments.map(a => a.name as string);
+    check('attachment names: unique whatever their case', new Set(named.map(n => n.toLowerCase())).size === named.length && named[0] === 'Pic.png' && named[1] === 'pic-2.PNG', JSON.stringify(named));
+    check('attachment names: numbered within 255 bytes', named.every(n => Buffer.byteLength(n) <= 255) && named[3].endsWith('-2.png'), JSON.stringify(named.map(n => `${Buffer.byteLength(n)} ${n.slice(-8)}`)));
+    check('attachment names: the extension made safe beside the name', attachments[4].extension === '_s_' && named[4] === 'x._s_', JSON.stringify(attachments[4]));
+    check('attachment names: each node follows its attachment', nodes.every((n, i) => n.metadata.attachmentName === named[i]), JSON.stringify(nodes.map(n => n.metadata.attachmentName)));
+    // A picture that names no attachment (an empty name) keeps naming none: `attachment` would be a file no one has.
+    const unnamed = [{ type: 'image', metadata: { attachmentName: '', fallbackAttachmentName: '' } }] as any[];
+    makeAttachmentNamesSafe([unnamed], []);
+    check('attachment names: an empty name stays empty', unnamed[0].metadata.attachmentName === '' && unnamed[0].metadata.fallbackAttachmentName === '', JSON.stringify(unnamed[0].metadata));
+
+    // Hostile DOCX and ODT: every name safe, names unique, and every picture finds its attachment.
+    const { zipSync, strToU8 } = require('fflate') as typeof import('fflate');
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8Dwn4GBgYmBgYGBgQEADgYCAVGLl2oAAAAASUVORK5CYII=', 'base64');
+    const NAMES = ['..\\..\\PWNwin.exe', 'CON.png', '.htaccess', 'x.png.exe', 'PWN\nnl.png', '\u202Egnp.exe', 'C:evil.png', '-rf.png', '|calc.png', 'PWN;rm -rf.png', '$(id).png', '`id`.png', 'C_evil.png', 'image1.png', 'C;evil.png'];
+    const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;');
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    const pic = (i: number) => `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="100000" cy="100000"/><wp:docPr id="${i + 1}" name="p${i}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${i + 1}" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="r${i}"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    const docxFiles: Record<string, Uint8Array> = {
+        '[Content_Types].xml': strToU8(`<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`),
+        '_rels/.rels': strToU8(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/officeDocument" Target="word/document.xml"/></Relationships>`),
+        'word/document.xml': strToU8(`<?xml version="1.0"?><w:document ${W}><w:body>${NAMES.map((_, i) => pic(i)).join('')}</w:body></w:document>`),
+        'word/_rels/document.xml.rels': strToU8(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${NAMES.map((n, i) => `<Relationship Id="r${i}" Type="${REL_NS}/image" Target="media/${xmlEsc(n)}"/>`).join('')}</Relationships>`),
+    };
+    for (const name of NAMES) docxFiles[`word/media/${name}`] = PNG;
+    const ODF = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"';
+    const odtFiles: Record<string, Uint8Array> = {
+        'mimetype': strToU8('application/vnd.oasis.opendocument.text'),
+        'META-INF/manifest.xml': strToU8('<?xml version="1.0"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/></manifest:manifest>'),
+        'content.xml': strToU8(`<?xml version="1.0"?><office:document-content ${ODF}><office:body><office:text>${NAMES.map(n => `<text:p><draw:frame svg:width="1in" svg:height="1in"><draw:image xlink:href="Pictures/${xmlEsc(n)}"/></draw:frame></text:p>`).join('')}</office:text></office:body></office:document-content>`),
+    };
+    for (const name of NAMES) odtFiles[`Pictures/${name}`] = PNG;
+    const safe = (name: string) => /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N} ._-]*$/u.test(name) && !/[. ]$/.test(name) && !/^(?:con|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3]) *(?:\.|$)/i.test(name)
+ && Buffer.byteLength(name) <= 255;
+    for (const [label, bytes, fileType] of [['docx', zipSync(docxFiles), 'docx'], ['odt', zipSync(odtFiles), 'odt']] as const) {
+        const ast = await OfficeParser.parseOffice(Buffer.from(bytes), { extractAttachments: true, fileType, ...QUIET } as any);
+        const names = ast.attachments.map(a => a.name);
+        check(`attachment names (${label}): every name safe`, names.length >= NAMES.length - 1 && names.every(safe), JSON.stringify(names));
+        check(`attachment names (${label}): names unique`, new Set(names).size === names.length, JSON.stringify(names));
+        check(`attachment names (${label}): already safe names kept`, names.includes('image1.png') && names.includes('C_evil.png'), JSON.stringify(names));
+        const pictures: string[] = [];
+        const walk = (nodes: OfficeContentNode[] | undefined) => { for (const node of nodes ?? []) { const m = node.metadata as any; if (node.type === 'image' && m?.attachmentName) pictures.push(m.attachmentName); walk(node.children); } };
+        walk(ast.content);
+        check(`attachment names (${label}): each picture finds its attachment`, pictures.length === names.length && pictures.every(p => names.includes(p)), `${JSON.stringify(pictures)} vs ${JSON.stringify(names)}`);
+        const html = (await ast.to('html', QUIET as any)).value as string;
+        check(`attachment names (${label}): every picture still written`, (html.match(/<img /g) ?? []).length === names.length, String((html.match(/<img /g) ?? []).length));
+    }
+}
