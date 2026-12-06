@@ -32,7 +32,7 @@ jobs:
     steps:
       # Step 1: Check out the code with full history for tag detection
       - name: Checkout Repository Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -57,7 +57,7 @@ jobs:
       # Step 3: Instantiate a Draft Release if a new version is detected
       - name: Create Draft GitHub Release
         if: steps.version.outputs.new_version != steps.version.outputs.last_version
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ steps.version.outputs.new_version }}
           name: "v${{ steps.version.outputs.new_version }}"

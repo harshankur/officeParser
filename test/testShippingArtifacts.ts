@@ -710,6 +710,31 @@ function printSection(title: string, results: CheckResult[]): { passed: number; 
     return { passed, failed };
 }
 
+// ---------------------------------------------------------------------------
+// Section 8: The tarball the release workflows publish
+// ---------------------------------------------------------------------------
+
+/**
+ * Every `set -- <glob>` line in `.github/workflows/*.yml` (each names the tarball a step passes to `npm publish`)
+ * names a glob starting with `./`: npm reads an argument with one slash and no `./` before it
+ * (`package_tarball/name.tgz`) as a GitHub `user/repository`, not as a file, and the publish fails. Text only.
+ */
+function checkWorkflowTarballPaths(): CheckResult[] {
+    const dir = path.join(ROOT, '.github', 'workflows');
+    const results: CheckResult[] = [];
+    for (const name of fs.readdirSync(dir).filter(f => f.endsWith('.yml')).sort()) {
+        const lines = fs.readFileSync(path.join(dir, name), 'utf8').split('\n');
+        lines.forEach((line, i) => {
+            const glob = /^\s*set -- (\S+)/.exec(line)?.[1];
+            if (!glob) return;
+            const label = `${name}:${i + 1}: set -- ${glob}`;
+            results.push(glob.startsWith('./') ? pass(label, 'read by npm as a file') : fail(label, 'npm reads a path with no leading ./ as a GitHub repository'));
+        });
+    }
+    if (!results.length) results.push(fail('release workflows: a tarball glob', 'no `set -- ` line found in .github/workflows'));
+    return results;
+}
+
 async function main() {
     console.log('═'.repeat(70));
     console.log('  SHIPPING ARTIFACT VALIDATION');
@@ -759,6 +784,7 @@ async function main() {
             ]
         },
         { title: 'package.json Path Integrity', fn: checkPackageJson },
+        { title: 'Release workflows publish the tarball as a file', fn: checkWorkflowTarballPaths },
     ];
 
     let totalPassed = 0;

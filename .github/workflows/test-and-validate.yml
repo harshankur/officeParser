@@ -19,6 +19,11 @@ on:
     branches:
       - master
 
+# Permissions: contents: read (check out the code). The tests and every development dependency run
+# here, so the job's token can change nothing.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (Node ${{ matrix.node-version }})
@@ -32,11 +37,11 @@ jobs:
     steps:
       # Step 1: Check out the full repository
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       # Step 2: Set up Node.js with npm dependency caching
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'

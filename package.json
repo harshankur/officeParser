@@ -68,7 +68,7 @@
     "test:license": "npm run sbom && node scripts/validate-licenses.js",
     "test:clean": "node -e \"for(const d of ['test/results','test/generator/results','test/generator/output','test/parser/results','test/parser/output','test/cli/results'])require('fs').rmSync(d,{recursive:true,force:true})\"",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && npm run test:clean",
-    "sbom": "npx --yes @cyclonedx/cyclonedx-npm --output-format json --output-file dist/sbom.cdx.json --omit dev",
+    "sbom": "cyclonedx-npm --output-format json --output-file dist/sbom.cdx.json --omit dev",
     "prepublishOnly": "npm run clean && npm run build",
     "prepare": "husky"
   },
@@ -158,6 +158,7 @@
     }
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
     "@pdf-lib/fontkit": "^1.1.1",
     "@types/node": "^26.6.6",
     "@typescript-eslint/eslint-plugin": "^8.72.2",

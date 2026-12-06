@@ -1,15 +1,27 @@
 # Workflow Name: Build and Publish
-# This workflow performs the following tasks:
+# This workflow performs the following tasks, in three jobs:
+#  build (contents: read; holds no token that can publish or write):
 #  - Checks out repository code and sets up the Node.js environment
 #  - Runs the full test suite (artifact validation + parser tests)
+#  - Builds the package as `npm publish` would (prepublishOnly: clean, then build) and packs it
 #  - Builds all release artifacts:
-#      officeparser@<version>.browser.iife.js — IIFE bundle for <script> tags
-#      officeparser@<version>.browser.mjs     — ESM bundle for bundlers (Vite, webpack)
-#      officeparser@<version>.browser.d.ts    — TypeScript declarations
-#      sbom.cdx.json                          — CycloneDX Software Bill of Materials
-#  - Attaches all artifacts to the GitHub Release
-#  - Publishes to npm registry with OIDC provenance (Sigstore attestation)
+#      officeparser@<version>.browser.iife.js - IIFE bundle for <script> tags
+#      officeparser@<version>.browser.mjs     - ESM bundle for bundlers (Vite, webpack)
+#      officeparser@<version>.browser.d.ts    - TypeScript declarations
+#      sbom.cdx.json                          - CycloneDX Software Bill of Materials
+#  - Uploads the release assets and the package tarball as a workflow artifact
+#  release-assets (contents: write; on a release only):
+#  - Downloads that artifact and attaches the release assets to the GitHub Release
+#    (softprops/action-gh-release, the one third-party action, runs here, with no id-token)
+#  publish-npm (contents: read, id-token: write; GitHub's own actions only, installs nothing,
+#  runs no project script and no code of a dependency):
+#  - Downloads that artifact
+#  - Publishes the tarball to the npm registry with OIDC provenance (Sigstore attestation)
+# So neither the code the tests and development dependencies run nor a third-party action holds
+# the token that publishes to npm. The tarball is the one the build job made.
 # GitHub Packages (@harshankur scope) is published by publish-github-packages.yml.
+#
+# Every action is pinned to a full commit SHA, its version in a comment beside it.
 
 name: Build and Publish
 
@@ -19,25 +31,23 @@ on:
     types: [published]
   workflow_dispatch:
 
-# Permissions:
-#  contents: write   — upload release assets
-#  id-token: write   — OIDC token for npm provenance (Sigstore)
-permissions:
-  contents: write
-  id-token: write
+# Nothing by default: each job asks for what it needs.
+permissions: {}
 
 jobs:
-  build-and-publish:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       # ── Step 1: Checkout ───────────────────────────────────────────────────
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       # ── Step 2: Node.js environment ────────────────────────────────────────
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           cache: 'npm'
@@ -53,14 +63,25 @@ jobs:
         if: github.event_name == 'release'
         run: npm test
 
-      # ── Step 5: Prepare versioned release assets ───────────────────────────
-      # The build was already run by `npm test` (which calls `npm run build`).
-      # We just need to copy artifacts to the staging directory.
+      # ── Step 5: Build the package ──────────────────────────────────────────
+      # What `npm publish` of the folder ran first (prepublishOnly): a clean build, so nothing a test
+      # left in dist/ is packed.
+      - name: Build Package
+        run: npm run clean && npm run build
+
+      # ── Step 6: Prepare versioned release assets ───────────────────────────
+      # The release tag reaches the shell through the environment, checked against a version's form
+      # before it is used in a file name.
       - name: Prepare Release Assets
         if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          VERSION=${{ github.event.release.tag_name }}
-          VERSION_CLEAN=${VERSION#v}
+          if ! [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The release tag is not a version: $TAG"
+            exit 1
+          fi
+          VERSION_CLEAN="${TAG#v}"
           mkdir -p release_assets
           cp dist/officeparser.browser.iife.js      "release_assets/officeparser@$VERSION_CLEAN.browser.iife.js"
           cp dist/officeparser.browser.mjs          "release_assets/officeparser@$VERSION_CLEAN.browser.mjs"
@@ -69,49 +90,109 @@ jobs:
           cp dist/officeparser.browser.slim.mjs     "release_assets/officeparser@$VERSION_CLEAN.browser.slim.mjs"
           cp dist/officeparser.browser.slim.d.ts    "release_assets/officeparser@$VERSION_CLEAN.browser.slim.d.ts"
 
-      # ── Step 6: Generate SBOM ─────────────────────────────────────────────
+      # ── Step 7: Generate SBOM ─────────────────────────────────────────────
       # Produces a CycloneDX JSON SBOM inventorying all production dependencies.
-      # Uses @cyclonedx/cyclonedx-npm which reads package-lock.json for an
+      # Uses @cyclonedx/cyclonedx-npm, a development dependency at an exact version (the
+      # lockfile pins it; nothing is fetched here), which reads package-lock.json for an
       # accurate transitive dependency graph.
       # The SBOM complements npm provenance: provenance links source→binary,
       # the SBOM documents the complete dependency inventory.
       - name: Generate SBOM (CycloneDX)
         if: github.event_name == 'release'
         run: |
-          npx --yes @cyclonedx/cyclonedx-npm \
+          npx --no -- cyclonedx-npm \
             --output-format json \
             --output-file release_assets/sbom.cdx.json
 
-      # ── Step 7: Attach all assets to the GitHub Release ───────────────────
+      # ── Step 8: Pack the package ───────────────────────────────────────────
+      # The tarball the publish job publishes, of the build above (no lifecycle script runs here).
+      - name: Pack Package
+        run: |
+          mkdir -p package_tarball
+          npm pack --ignore-scripts --pack-destination package_tarball
+
+      # ── Step 9: Hand the build to the publish job ─────────────────────────
+      - name: Upload Build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build
+          path: |
+            package_tarball/
+            release_assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  release-assets:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    # Permissions:
+    #  contents: write   - upload release assets
+    permissions:
+      contents: write
+
+    steps:
+      # ── Step 1: The build ──────────────────────────────────────────────────
+      - name: Download Build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build
+
+      # ── Step 2: Attach all assets to the GitHub Release ───────────────────
       # This uploads:
-      #   officeparser@<version>.browser.iife.js      — IIFE bundle
-      #   officeparser@<version>.browser.mjs          — ESM bundle
-      #   officeparser@<version>.browser.d.ts         — TypeScript declarations
-      #   officeparser@<version>.browser.slim.iife.js — Slim IIFE bundle
-      #   officeparser@<version>.browser.slim.mjs     — Slim ESM bundle
-      #   officeparser@<version>.browser.slim.d.ts    — Slim TypeScript declarations
-      #   sbom.cdx.json                               — CycloneDX SBOM
+      #   officeparser@<version>.browser.iife.js      - IIFE bundle
+      #   officeparser@<version>.browser.mjs          - ESM bundle
+      #   officeparser@<version>.browser.d.ts         - TypeScript declarations
+      #   officeparser@<version>.browser.slim.iife.js - Slim IIFE bundle
+      #   officeparser@<version>.browser.slim.mjs     - Slim ESM bundle
+      #   officeparser@<version>.browser.slim.d.ts    - Slim TypeScript declarations
+      #   sbom.cdx.json                               - CycloneDX SBOM
       - name: Upload Release Assets
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.event.release.tag_name }}
           files: release_assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # ── Step 8: Publish to npm (with OIDC provenance) ─────────────────────
+  publish-npm:
+    needs: [build, release-assets]
+    # After the release assets, as before; on a manual run (no release, so no assets) after the build alone.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.release-assets.result == 'success' || needs.release-assets.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    # Permissions:
+    #  contents: read    - nothing is checked out; no write to the repository
+    #  id-token: write   - OIDC token for npm provenance (Sigstore)
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      # ── Step 1: The build ──────────────────────────────────────────────────
+      - name: Download Build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build
+
+      # ── Step 2: Publish to npm (with OIDC provenance) ─────────────────────
       # NPM_CONFIG_PROVENANCE=true triggers Sigstore OIDC signing, creating a
       # verifiable link between the package on the registry, its source code,
-      # and this workflow run.
+      # and this workflow run. Publishing a tarball runs none of the package's scripts.
       - name: Setup Node.js for npm
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
       - name: Publish to npm
-        run: npm publish
+        run: |
+          # (`./` first: npm reads `dir/name.tgz` as a GitHub `user/repository`, and only a path starting with `./` as a file.)
+          set -- ./package_tarball/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected one package tarball, found: $*"
+            exit 1
+          fi
+          npm publish "$1"
         env:
           NPM_CONFIG_PROVENANCE: true
 

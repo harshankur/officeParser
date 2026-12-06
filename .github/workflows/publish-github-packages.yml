@@ -13,6 +13,13 @@
 # package and the same workflow had published the version before without a change
 # (v8.7.0 published, v8.7.1 refused a day later). A version already in GitHub Packages is
 # skipped, so a re-run is safe.
+#
+# Two jobs: build (contents: read; holds no token that can publish) checks out the tag, installs,
+# builds as `npm publish` of the folder would (prepublishOnly: clean, then build) and packs the
+# scoped package; publish (packages: write, id-token: write; GitHub's own actions only, no checkout,
+# no install, no project script, no code of a dependency) publishes that tarball.
+#
+# Every action is pinned to a full commit SHA, its version in a comment beside it.
 
 name: Publish to GitHub Packages
 
@@ -26,50 +33,53 @@ on:
         required: true
         type: string
 
-# Permissions:
-#  contents: read    (check out the release tag)
-#  packages: write   (publish to GitHub Packages)
-#  id-token: write   (OIDC token for the provenance statement, publishConfig.provenance)
-permissions:
-  contents: read
-  packages: write
-  id-token: write
+# Nothing by default: each job asks for what it needs.
+permissions: {}
 
 concurrency:
   group: publish-github-packages-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  publish-github-packages:
+  build:
     runs-on: ubuntu-latest
+    # Permissions:
+    #  contents: read    (check out the release tag)
+    permissions:
+      contents: read
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
     steps:
-      # ── Step 1: Checkout the release tag ───────────────────────────────────
+      # ── Step 1: The tag, checked against a version's form before it is used ─
+      - name: Check Release Tag
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The release tag is not a version: $RELEASE_TAG"
+            exit 1
+          fi
+
+      # ── Step 2: Checkout the release tag ───────────────────────────────────
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
-      # ── Step 2: Node.js environment for GitHub Packages ────────────────────
-      - name: Setup Node.js for GitHub Packages
-        uses: actions/setup-node@v6
+      # ── Step 3: Node.js environment ────────────────────────────────────────
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           cache: 'npm'
-          registry-url: 'https://npm.pkg.github.com'
-          scope: '@harshankur'
 
-      # ── Step 3: Install dependencies ───────────────────────────────────────
-      # `npm publish` builds the package itself (prepublishOnly: clean, then build).
+      # ── Step 4: Install dependencies ───────────────────────────────────────
       - name: Install Dependencies
         run: npm ci
 
-      # ── Step 4: Publish, skipping a version already there ──────────────────
-      - name: Publish to GitHub Packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # ── Step 5: Build and pack the scoped package ──────────────────────────
+      # What `npm publish` of the folder ran first (prepublishOnly): a clean build. The tarball is
+      # packed with no lifecycle script.
+      - name: Build and Pack
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "v$VERSION" != "$RELEASE_TAG" ]; then
@@ -77,6 +87,66 @@ jobs:
             exit 1
           fi
           npm pkg set name="@harshankur/officeparser"
+          npm run clean && npm run build
+          mkdir -p package_tarball
+          npm pack --ignore-scripts --pack-destination package_tarball
+
+      # ── Step 6: Hand the tarball to the publish job ────────────────────────
+      - name: Upload Tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: github-packages-tarball
+          path: package_tarball/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # Permissions:
+    #  packages: write   (publish to GitHub Packages)
+    #  id-token: write   (OIDC token for the provenance statement, publishConfig.provenance)
+    permissions:
+      packages: write
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      # ── Step 1: The tarball ────────────────────────────────────────────────
+      - name: Download Tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: github-packages-tarball
+          path: package_tarball
+
+      # ── Step 2: Node.js environment for GitHub Packages ────────────────────
+      - name: Setup Node.js for GitHub Packages
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@harshankur'
+
+      # ── Step 3: Publish, skipping a version already there ──────────────────
+      # The version is the tag's (the build job checked package.json against it). Publishing a
+      # tarball runs none of the package's scripts.
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The release tag is not a version: $RELEASE_TAG"
+            exit 1
+          fi
+          VERSION="${RELEASE_TAG#v}"
+          # (`./` first: npm reads `dir/name.tgz` as a GitHub `user/repository`, and only a path starting with `./` as a file.)
+          set -- ./package_tarball/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected one package tarball, found: $*"
+            exit 1
+          fi
+          TARBALL="$1"
 
           # `npm view` prints nothing for a version that is not there.
           published() {
@@ -89,7 +159,7 @@ jobs:
           fi
 
           for ATTEMPT in 1 2 3; do
-            if npm publish; then
+            if npm publish "$TARBALL"; then
               exit 0
             fi
             # A failed attempt may still have stored the version.
