@@ -42,20 +42,40 @@ const server = http.createServer((req, res) => {
     });
 });
 
-server.listen(0, async () => {
+/** The widths the page is checked at: a desktop's, where the app bar shows its links, and a phone's, where the menu holds them. */
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844, isMobile: true, hasTouch: true };
+
+server.listen(0, '127.0.0.1', async () => {
     const port = server.address().port;
-    console.log(`Temp server running at http://localhost:${port}`);
+    const home = `http://127.0.0.1:${port}/docs/index.html`;
+    console.log(`Temp server running at http://127.0.0.1:${port}`);
 
     console.log('Launching Puppeteer browser...');
     const browser = await puppeteer.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
-    const page = await browser.newPage();
+
+    /** A page that asks this server only: what the home page loads from elsewhere (the view counter, the download counts) is refused. */
+    const newPage = async (viewport) => {
+        const opened = await browser.newPage();
+        if (viewport) await opened.setViewport(viewport);
+        await opened.setRequestInterception(true);
+        opened.on('request', request => (/^(http:\/\/127\.0\.0\.1[:/]|data:|blob:)/.test(request.url()) ? request.continue() : request.abort()));
+        return opened;
+    };
+    /** The home page at an address (`#spec/ast`, or none), loaded and settled. */
+    const openHome = async (hash = '', viewport = DESKTOP) => {
+        const opened = await newPage(viewport);
+        await opened.goto(home + hash, { waitUntil: 'networkidle2' });
+        return opened;
+    };
+    const page = await newPage();
 
     try {
         console.log('Navigating to visualizer page...');
-        await page.goto(`http://localhost:${port}/docs/index.html`, { waitUntil: 'networkidle2' });
+        await page.goto(home, { waitUntil: 'networkidle2' });
 
         console.log('Waiting for sample picker...');
         await page.waitForSelector('#sample-picker-grid', { timeout: 5000 });
@@ -234,6 +254,87 @@ server.listen(0, async () => {
         }
         if (typeset.overflows) throw new Error('The LaTeX preview scrolls sideways: the page is wider than its window');
         console.log('SUCCESS: The LaTeX preview is set in LaTeX\'s font, at the size, on the paper and inside the margins the generated source asks for!');
+        await page.close();
+
+        // --- A specification document opens only when it is asked for ---
+        /** Which specification the page shows: the open document's title and the card marked for it, or null when the viewer is closed. */
+        const shownSpec = (onPage) => onPage.evaluate(() => {
+            const viewer = document.getElementById('doc-viewer');
+            if (getComputedStyle(viewer).display === 'none') return null;
+            return {
+                title: viewer.querySelector('#doc-body-placeholder h1')?.textContent.trim() ?? '',
+                card: document.querySelector('.spec-card.active')?.id ?? null,
+            };
+        });
+        const expectClosed = async (onPage, when) => {
+            const shown = await shownSpec(onPage);
+            if (shown) throw new Error(`A specification is open ${when}: ${JSON.stringify(shown)}`);
+        };
+        const expectOpen = async (onPage, card, title, when) => {
+            // The card is marked before its document has come: the document's title is waited for too.
+            await onPage.waitForFunction((cardId, wanted) => getComputedStyle(document.getElementById('doc-viewer')).display !== 'none'
+                && document.querySelector('.spec-card.active')?.id === cardId
+                && document.querySelector('#doc-viewer #doc-body-placeholder h1')?.textContent.trim() === wanted, { timeout: 5000 }, card, title)
+                .catch(() => { /* reported below, with what is shown */ });
+            const shown = await shownSpec(onPage);
+            if (!shown || shown.card !== card || shown.title !== title) {
+                throw new Error(`Expected the ${title} open ${when}, got ${JSON.stringify(shown)}`);
+            }
+        };
+
+        console.log('Checking that no specification is open on a plain load, or on a load with another address...');
+        for (const hash of ['', '#specs', '#visualizer', '#doc/changelog']) {
+            const loaded = await openHome(hash);
+            await expectClosed(loaded, `after loading the page at "${hash}"`);
+            await loaded.close();
+        }
+
+        console.log('Opening a specification by its card, closing it, and reloading...');
+        const specs = await openHome();
+        await specs.click('#card-converter');
+        await expectOpen(specs, 'card-converter', 'OfficeConverter Specification', 'after a click on its card');
+        if (await specs.evaluate(() => location.hash) !== '#spec/converter') throw new Error('A card does not set its document\'s address (#spec/converter)');
+        await specs.evaluate(() => [...document.querySelectorAll('#doc-viewer button')].find(button => /Close Document/.test(button.textContent)).click());
+        await expectClosed(specs, 'after Close Document');
+        if (await specs.evaluate(() => location.hash) !== '') throw new Error('Closing a specification leaves its address in the address bar');
+        await specs.reload({ waitUntil: 'networkidle2' });
+        await expectClosed(specs, 'after closing it and reloading');
+
+        console.log('Opening a specification by the app bar\'s Specifications link...');
+        await specs.click('header .nav-links a[href="#specs"]');
+        await expectOpen(specs, 'card-config', 'officeParser Configuration Specification', 'after the app bar\'s Specifications link');
+        if (await specs.evaluate(() => location.hash) !== '#specs') throw new Error('The app bar\'s Specifications link does not go to the Specifications section');
+        await specs.waitForFunction(() => { const top = document.getElementById('specs').getBoundingClientRect().top; return top > 0 && top < innerHeight / 2; }, { timeout: 5000 })
+            .catch(() => { throw new Error('The app bar\'s Specifications link does not bring the Specifications section into view'); });
+
+        console.log('Following the links to specifications inside the page: a document\'s own, and the footer\'s...');
+        await specs.click('#doc-body-placeholder a[href="#spec/ast"]');
+        await expectOpen(specs, 'card-ast', 'officeParser AST Structure Specification', 'after a link inside another specification');
+        await specs.click('footer a[href="#spec/template"]');
+        await expectOpen(specs, 'card-template', 'OfficeTemplate Specification', 'after the footer\'s link to it');
+        await specs.reload({ waitUntil: 'networkidle2' });
+        await expectOpen(specs, 'card-template', 'OfficeTemplate Specification', 'after reloading at its address');
+        await specs.close();
+
+        console.log('Opening a specification by a direct link (#spec/<name>)...');
+        const linked = await openHome('#spec/debugging');
+        await expectOpen(linked, 'card-debugging', 'Troubleshooting & Debugging', 'after loading the page at #spec/debugging');
+        await linked.close();
+
+        console.log('Opening a specification by the mobile menu\'s Specifications link...');
+        const phone = await openHome('', PHONE);
+        await expectClosed(phone, 'after loading the page at a phone\'s width');
+        await phone.click('#hamburger-btn');
+        // The menu slides in from the right: its link is there to click once it has come to rest.
+        await phone.waitForFunction(() => {
+            const menu = document.getElementById('mobile-menu');
+            return menu.classList.contains('active') && Math.round(menu.getBoundingClientRect().right) <= window.innerWidth;
+        }, { timeout: 3000 });
+        await phone.click('#mobile-menu a[href="#specs"]');
+        await expectOpen(phone, 'card-config', 'officeParser Configuration Specification', 'after the mobile menu\'s Specifications link');
+        if (await phone.evaluate(() => document.getElementById('mobile-menu').classList.contains('active'))) throw new Error('The mobile menu stays open after its Specifications link');
+        await phone.close();
+        console.log('SUCCESS: A specification stays closed until a card, the Specifications link or a #spec/ address asks for it, and closes again!');
 
         process.exit(0);
 

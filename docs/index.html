@@ -297,6 +297,9 @@
         }
 
         .spec-card {
+            display: block;
+            color: inherit;
+            text-decoration: none;
             cursor: pointer;
             position: relative;
             z-index: 1;
@@ -317,6 +320,11 @@
             border-color: var(--primary);
             background: var(--bg-card-hover);
             box-shadow: var(--glow);
+        }
+
+        .spec-card:focus-visible {
+            outline: 2px solid var(--primary);
+            outline-offset: 3px;
         }
 
         .spec-card h3 {
@@ -4450,46 +4458,46 @@
                 <p>Detailed technical documentation for the core components of officeParser.</p>
             </div>
             <div class="specs-grid">
-                <div class="spec-card" id="card-converter" onclick="location.hash='#spec/converter'">
+                <a class="spec-card" id="card-converter" href="#spec/converter">
                     <h3>OfficeConverter</h3>
                     <p>High-level API for simple, one-step document transformations with zero-config defaults.</p>
                     <div class="spec-link-hint">Read Converter Spec →</div>
-                </div>
-                <div class="spec-card" id="card-config" onclick="location.hash='#spec/config'">
+                </a>
+                <a class="spec-card" id="card-config" href="#spec/config">
                     <h3>Parser Config</h3>
                     <p>Full reference of parsing options including OCR, attachment handling, and delimiters.</p>
                     <div class="spec-link-hint">Read Parser Spec →</div>
-                </div>
-                <div class="spec-card" id="card-generator_config" onclick="location.hash='#spec/generator_config'">
+                </a>
+                <a class="spec-card" id="card-generator_config" href="#spec/generator_config">
                     <h3>Generator Config</h3>
                     <p>Complete guide to common and format-specific settings for HTML, Markdown, PDF, DOCX, ODT, XLSX, ODS, PPTX, ODP, LaTeX and more.</p>
                     <div class="spec-link-hint">Read Config Spec →</div>
-                </div>
-                <div class="spec-card" id="card-generator" onclick="location.hash='#spec/generator'">
+                </a>
+                <a class="spec-card" id="card-generator" href="#spec/generator">
                     <h3>Generator API & RAG</h3>
                     <p>Core API usage for granular control and native strategies for AI-ready chunking.</p>
                     <div class="spec-link-hint">Read Generator Spec →</div>
-                </div>
-                <div class="spec-card" id="card-template" onclick="location.hash='#spec/template'">
+                </a>
+                <a class="spec-card" id="card-template" href="#spec/template">
                     <h3>OfficeTemplate</h3>
                     <p>Mail-merge / document generation: fill a Word or OpenDocument (.docx, .odt, .ott) template's {{placeholders}}, conditions and loops from data, batch-ready; list its tags and check the data first.</p>
                     <div class="spec-link-hint">Read Template Spec →</div>
-                </div>
-                <div class="spec-card" id="card-ast" onclick="location.hash='#spec/ast'">
+                </a>
+                <a class="spec-card" id="card-ast" href="#spec/ast">
                     <h3>AST Reference</h3>
                     <p>Understand the structure of the Abstract Syntax Tree and all supported node types.</p>
                     <div class="spec-link-hint">Read AST Spec →</div>
-                </div>
-                <div class="spec-card" id="card-debugging" onclick="location.hash='#spec/debugging'">
+                </a>
+                <a class="spec-card" id="card-debugging" href="#spec/debugging">
                     <h3>Debugging</h3>
                     <p>Tips for handling edge cases, large files, and process lifecycle management.</p>
                     <div class="spec-link-hint">Read Debugging Spec →</div>
-                </div>
-                <div class="spec-card" id="card-cli" onclick="location.hash='#spec/cli'">
+                </a>
+                <a class="spec-card" id="card-cli" href="#spec/cli">
                     <h3>CLI Options</h3>
                     <p>Command line arguments for running officeparser directly via npx or global scripts.</p>
                     <div class="spec-link-hint">Read CLI Spec →</div>
-                </div>
+                </a>
             </div>
         </section>
 
@@ -5930,18 +5938,15 @@
             });
 
             // --- SPA Routing & Docs ---
+            // A specification document is shown only when it is asked for: by its address (#spec/<name>,
+            // which a card or a link to it sets, and a shared link carries), or by the app bar's
+            // Specifications link. A plain load of the page, and any other address, leave it closed.
+            /** The document the app bar's Specifications link opens. */
+            const DEFAULT_SPEC = 'config';
+
             function handleHash() {
                 const hash = location.hash;
-                if (hash.startsWith('#spec/')) {
-                    const type = hash.replace('#spec/', '');
-                    loadDocContent(type);
-                } else if (!hash || hash === '#specs') {
-                    // Default to 'config' if we are in specs section or homepage
-                    loadDocContent('config');
-                } else {
-                    // Navigate to other sections (#visualizer, #support, etc.)
-                    // WE DO NOT HIDE the docViewer anymore. It stays open until closeDoc() is called.
-                }
+                if (hash.startsWith('#spec/')) loadDocContent(hash.replace('#spec/', ''), true);
             }
 
             function transformCallouts(container) {
@@ -5977,7 +5982,8 @@
                 });
             }
 
-            async function loadDocContent(type) {
+            /** Shows a specification document under the cards, and scrolls to it when `reveal` is set. */
+            async function loadDocContent(type, reveal) {
                 try {
                     // Highlight active card
                     document.querySelectorAll('.spec-card').forEach(c => c.classList.remove('active'));
@@ -5994,10 +6000,7 @@
 
                     docViewer.style.display = 'block';
 
-                    // Only scroll if it's a direct hash change, not initial load default
-                    if (location.hash.startsWith('#spec/')) {
-                        docViewer.scrollIntoView({ behavior: 'smooth' });
-                    }
+                    if (reveal) docViewer.scrollIntoView({ behavior: 'smooth' });
                 } catch (err) {
                     console.error(err);
                     docBody.innerHTML = `<div style="color:var(--json-boolean); padding:2rem; text-align:center;">Error loading spec: ${err.message}</div>`;
@@ -6016,6 +6019,22 @@
             // counts it as a page view on its own (data-hash="#spec/").
             window.addEventListener('hashchange', handleHash);
             window.addEventListener('load', handleHash);
+
+            // The app bar's Specifications link (the desktop bar's and the mobile menu's) goes to the
+            // Specifications section, as its address says, and opens a document there: the default one,
+            // unless the reader already has one open.
+            document.querySelectorAll('header a[href="#specs"]').forEach(link => {
+                link.addEventListener('click', () => {
+                    if (docViewer.style.display !== 'block') loadDocContent(DEFAULT_SPEC, false);
+                });
+            });
+
+            // A link to the document that is already the address changes nothing, so no hashchange
+            // comes: it is shown, and scrolled to, all the same.
+            document.addEventListener('click', (e) => {
+                const link = e.target.closest ? e.target.closest('a[href^="#spec/"]') : null;
+                if (link && link.getAttribute('href') === location.hash) handleHash();
+            });
 
             // --- Visualizer Handlers ---
             dropZone.addEventListener('click', () => fileInput.click());
