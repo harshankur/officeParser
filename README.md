@@ -1971,6 +1971,25 @@ const { value } = await OfficeConverter.convert('report.docx', 'xlsx', {
 writeFileSync('report-tables.xlsx', value); // value is a Uint8Array
 ```
 
+CSV does not store cell types. Inference is per cell: in the same identifier column, `001` stays text and `1` becomes a number. If the consuming code needs the entire column as text, set the value type on those cells before generating the workbook.
+
+Download the [five-row CSV](https://spreadsheettoapp.ai/examples/csv-workbook-identifier-handoff.csv) and save it as `csv-workbook-identifier-handoff.csv` to try the first-column override:
+
+```javascript
+import { OfficeParser } from 'officeparser';
+import { writeFileSync } from 'node:fs';
+
+const ast = await OfficeParser.parseOffice('csv-workbook-identifier-handoff.csv');
+for (const row of ast.content[0].children.slice(1)) {
+    const id = row.children[0];
+    id.metadata = { ...id.metadata, valueType: 'text', value: id.text };
+}
+const { value } = await ast.to('xlsx');
+writeFileSync('identifiers-as-text.xlsx', value);
+```
+
+The workbook keeps all five `ExternalID` values as text and still writes `Quantity` as numbers.
+
 ### OdsGeneratorConfig
 
 Pass as `odsConfig` inside `GeneratorConfig`. The ODS generator writes an OpenDocument spreadsheet (`.ods`) from the same workbook as XLSX output, with the same options: a spreadsheet sheet for sheet, any other document as its tables and its text, each cell typed (`office:value-type` `float`, `percentage`, `currency`, `date` or `time`, with the text the cell shows beside its value). It returns a `Uint8Array` and needs no extra dependencies.

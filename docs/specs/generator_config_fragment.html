@@ -827,6 +827,21 @@ await ast.to('md', {
         </tbody>
     </table>
 
+    <p>CSV does not store cell types. Inference is per cell: in the same identifier column, <code>001</code> stays text and <code>1</code> becomes a number. If the consuming code needs the entire column as text, set the value type on those cells before generating the workbook.</p>
+    <p>Download the <a href="https://spreadsheettoapp.ai/examples/csv-workbook-identifier-handoff.csv">five-row CSV</a> and save it as
+        <code>csv-workbook-identifier-handoff.csv</code> to try the first-column override:</p>
+    <pre><code class="language-javascript">import { OfficeParser } from 'officeparser';
+import { writeFileSync } from 'node:fs';
+
+const ast = await OfficeParser.parseOffice('csv-workbook-identifier-handoff.csv');
+for (const row of ast.content[0].children.slice(1)) {
+    const id = row.children[0];
+    id.metadata = { ...id.metadata, valueType: 'text', value: id.text };
+}
+const { value } = await ast.to('xlsx');
+writeFileSync('identifiers-as-text.xlsx', value);</code></pre>
+    <p>The workbook keeps all five <code>ExternalID</code> values as text and still writes <code>Quantity</code> as numbers.</p>
+
     <h3 id="odsgeneratorconfig">OdsGeneratorConfig (<code>odsConfig</code>)</h3>
     <p>Writes an OpenDocument spreadsheet (a <code>.ods</code> zip) from the same workbook as XLSX output, with the same
         options, and returns a <code>Uint8Array</code>: a spreadsheet sheet for sheet, any other document as its tables and
