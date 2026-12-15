@@ -23,6 +23,15 @@
             "deck": "A centred paragraph is a line of HTML, and the inline code in it went to the page as markup. Two builds of the fix asked where code stood in the tree, then whether it stood in a block. 8.9.1 asks the other question: is this provably code?"
         },
         {
+            "slug": "read-as-a-link",
+            "title": "Read as a Link: Footnotes, Front Matter and a Colon in the Wrong Place",
+            "shortTitle": "Read as a Link",
+            "category": "security",
+            "published": "2026-12-16",
+            "description": "A renderer without footnotes reads a footnote as a link reference definition, and one without front matter or abbreviations reads them as text, so officeParser 8.9.0's Markdown could link to a script. And .uno:Quit passed every link check because a pattern looked for a well-formed scheme. What 8.9.1 writes instead.",
+            "deck": "A footnote whose text is javascript:... is a link to a renderer that has no footnotes. 8.9.1 makes a guard the link's destination. And RFC 3986 says a relative reference has no colon in its first segment, which is the one rule that now finds a scheme."
+        },
+        {
             "slug": "markdown-inside-an-html-table",
             "title": "Markdown Inside an HTML Table: Where a Reader Cuts the Lines",
             "shortTitle": "Markdown Inside an HTML Table",
