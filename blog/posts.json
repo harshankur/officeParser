@@ -14,6 +14,15 @@
     ],
     "posts": [
         {
+            "slug": "when-a-code-span-is-not-code",
+            "title": "When a Code Span Is Not Code: Markdown's HTML Blocks",
+            "shortTitle": "When a Code Span Is Not Code",
+            "category": "security",
+            "published": "2026-12-16",
+            "description": "A line that starts with a tag opens a Markdown HTML block, where backticks are plain characters, so code officeParser 8.9.0 wrote there was raw HTML. Why tracking it through the document tree failed, and how 8.9.1 keeps a code span or fence only where it is provably code to every renderer.",
+            "deck": "A centred paragraph is a line of HTML, and the inline code in it went to the page as markup. Two builds of the fix asked where code stood in the tree, then whether it stood in a block. 8.9.1 asks the other question: is this provably code?"
+        },
+        {
             "slug": "markdown-inside-an-html-table",
             "title": "Markdown Inside an HTML Table: Where a Reader Cuts the Lines",
             "shortTitle": "Markdown Inside an HTML Table",
