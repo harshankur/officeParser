@@ -189,6 +189,61 @@ export async function testTextLayout(): Promise<LayoutTest[]> {
         add('Digit stacks fold but upper-case abbreviation stacks keep their space',
             dd.length === 1 && dd[0] === 'paragraph:11' && abbr.length === 1 && abbr[0] === 'paragraph:US UK',
             '1/1 -> "11", US/UK -> "US UK"', `${dd.join('|')} ;; ${abbr.join('|')}`);
+        // Stacked multi-line numeric values in a table cell must stay space-separated rather than
+        // concatenating into a single number ("14"/"13"/"13" -> "14 13 13", not "141313"), while
+        // genuine 1-digit-over-1-digit calendar wraps ("3"/"0" -> "30") and vertical letter stacks
+        // ("S"/"u"/"n" -> "Sun", "a"/"b"/"c" -> "abc") still join.
+        const stackOf = (lines: string[]) => shapeOf(nodesOf(lines.map((t, i) => run(t, 100, 100 + i * 11.5, 10, { width: t.length * 5.5 }))));
+        const three2d = stackOf(['14', '13', '13']);
+        const two2d = stackOf(['14', '13']);
+        const mixed4 = stackOf(['11', '11', '12', '6']);
+        const mixed3 = stackOf(['24', '10', '6']);
+        const asc3 = stackOf(['5', '10', '15']);
+        const pairMixed = [stackOf(['12', '6']), stackOf(['6', '12'])];
+        const three1d = stackOf(['1', '2', '3']);
+        const adjacent1d = stackOf(['11', '5', '6', '12']);
+        const digitOverLower = stackOf(['12', 'kg']);
+        const calDay = stackOf(['3', '0']);
+        const vertWord = stackOf(['S', 'u', 'n']);
+        const vertLower = stackOf(['a', 'b', 'c']);
+        const stackedNumsOk = three2d[0] === 'paragraph:14 13 13'
+            && two2d[0] === 'paragraph:14 13'
+            && mixed4[0] === 'paragraph:11 11 12 6'
+            && mixed3[0] === 'paragraph:24 10 6'
+            && asc3[0] === 'paragraph:5 10 15'
+            && pairMixed[0][0] === 'paragraph:12 6'
+            && pairMixed[1][0] === 'paragraph:6 12'
+            && three1d[0] === 'paragraph:1 2 3'
+            && adjacent1d[0] === 'paragraph:11 5 6 12'
+            && digitOverLower[0] === 'paragraph:12 kg';
+        add('Stacked multi-line cell numbers keep their spaces', stackedNumsOk,
+            '14 13 13 | 14 13 | 11 11 12 6 | 24 10 6 | 5 10 15 | 12 6 | 6 12 | 1 2 3 | 11 5 6 12 | 12 kg',
+            [three2d[0], two2d[0], mixed4[0], mixed3[0], asc3[0], pairMixed[0][0], pairMixed[1][0], three1d[0], adjacent1d[0], digitOverLower[0]].join(' | '));
+        add('Calendar day wrap and vertical letter stacks still join',
+            calDay[0] === 'paragraph:30' && vertWord[0] === 'paragraph:Sun' && vertLower[0] === 'paragraph:abc',
+            '3/0 -> "30", S/u/n -> "Sun", a/b/c -> "abc"', `${calDay[0]} ;; ${vertWord[0]} ;; ${vertLower[0]}`);
+        // Inside a ruled cell whose horizontal bounds are known, a 2-line single-digit stack with generous
+        // spare width on the opposite side (left- or right-aligned in a wide cell) stays space-separated,
+        // while narrow cells and centered padded calendar cells still fold.
+        const inCell = (runs: RawRun[], cellBox: { x: number; y: number; width: number; height: number }) => {
+            const doc = computeDocContext(runs, CFG, '\n');
+            return shapeOf(blockToNodes(buildLines(runs, CFG), PAGE, doc, undefined, cellBox));
+        };
+        const wideLeft = inCell([run('6', 171, 79, 10, { width: 5.56 }), run('5', 171, 90.5, 10, { width: 5.56 })], { x: 160, y: 66, width: 110, height: 48 });
+        const wideRight = inCell([run('6', 254, 79, 10, { width: 5.56 }), run('5', 254, 90.5, 10, { width: 5.56 })], { x: 160, y: 66, width: 110, height: 48 });
+        const wideWords = inCell([run('no', 171, 79, 10, { width: 11 }), run('ok', 171, 90.5, 10, { width: 10.5 })], { x: 160, y: 66, width: 110, height: 48 });
+        const narrowCell = inCell([run('1', 103, 79, 11, { width: 6.2 }), run('1', 103, 91.5, 11, { width: 6.2 })], { x: 100, y: 66, width: 14, height: 40 });
+        const centeredPadded = inCell([run('1', 124, 79, 11, { width: 6.2 }), run('1', 124, 91.5, 11, { width: 6.2 })], { x: 100, y: 66, width: 54, height: 40 });
+        const narrowWord = inCell([run('Su', 102, 79, 11, { width: 12.1 }), run('n', 108, 91.5, 11, { width: 6.3 })], { x: 100, y: 66, width: 18, height: 40 });
+        const cellBoxOk = wideLeft[0] === 'paragraph:6 5'
+            && wideRight[0] === 'paragraph:6 5'
+            && wideWords[0] === 'paragraph:no ok'
+            && narrowCell[0] === 'paragraph:11'
+            && centeredPadded[0] === 'paragraph:11'
+            && narrowWord[0] === 'paragraph:Sun';
+        add('Ruled cell width separates wide-cell stacks while keeping narrow/centered wraps', cellBoxOk,
+            '6 5 | 6 5 | no ok | 11 | 11 | Sun',
+            [wideLeft[0], wideRight[0], wideWords[0], narrowCell[0], centeredPadded[0], narrowWord[0]].join(' | '));
     }
     {
         // A hostile PDF can put a run under an enormous text matrix; the colour lookup must stay bounded

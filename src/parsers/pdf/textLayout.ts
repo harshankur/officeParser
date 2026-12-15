@@ -1982,7 +1982,7 @@ function readLetterMarkers(markers: (ListMarker | null)[], lefts: number[], doc:
     });
 }
 
-export function blockToNodes(block: PdfLine[], page: PageContext, doc: DocContext, carry?: ListCarry): OfficeContentNode[] {
+export function blockToNodes(block: PdfLine[], page: PageContext, doc: DocContext, carry?: ListCarry, cellBox?: NodeBounds): OfficeContentNode[] {
     const groups = groupParagraphs(block);
     const N = groups.length;
     const baseOf = (g: ParaGroup) => g.lines[0]?.baseline ?? 0;
@@ -2080,7 +2080,7 @@ export function blockToNodes(block: PdfLine[], page: PageContext, doc: DocContex
             const after = groups[j]?.lines[0] ?? carry?.nextLine;
             const bodyFollows = !!after && !after.bold && Math.abs(after.fontSize - doc.bodyFontSize) < 0.75
                 && (byBaseline.get(Math.round(baseOf(groups[i])))?.length ?? 1) === 1;
-            const node = paragraphNode(groups[i], page, doc, undefined, bodyFollows);
+            const node = paragraphNode(groups[i], page, doc, undefined, bodyFollows, cellBox);
             if (node && (node.text || '').trim().length) nodes.push(node);
             continue;
         }
@@ -2093,7 +2093,7 @@ export function blockToNodes(block: PdfLine[], page: PageContext, doc: DocContex
             if (continues) { listId = carry!.listId; itemInList = carry!.itemInList; listLeft = Math.min(carry!.left, left); }
             else { listId = `pdf-geo-list-${++doc.listCounter.n}`; itemInList = 0; listLeft = left; }
         }
-        const p = paragraphNode(groups[i], page, doc, 0);
+        const p = paragraphNode(groups[i], page, doc, 0, false, cellBox);
         if (!p) { prevWasItem = false; continue; }
         if (marker.raw) stripMarkerFrom(p, marker.raw);
         if (!(p.text || '').trim().length) { prevWasItem = false; continue; }
@@ -2144,7 +2144,7 @@ export function runsToParagraph(runs: RawRun[], page: PageContext, doc: DocConte
     return paragraphNode(finishGroup(lines), page, doc, forcedLevel);
 }
 
-function paragraphNode(group: ParaGroup, page: PageContext, doc: DocContext, forcedLevel?: number, bodyFollows = false): OfficeContentNode | null {
+function paragraphNode(group: ParaGroup, page: PageContext, doc: DocContext, forcedLevel?: number, bodyFollows = false, cellBox?: NodeBounds): OfficeContentNode | null {
     const cfg = doc.cfg;
     const children: OfficeContentNode[] = [];
     const boxes: NodeBounds[] = [];
@@ -2165,21 +2165,37 @@ function paragraphNode(group: ParaGroup, page: PageContext, doc: DocContext, for
             // previous one are very short AND their x-spans overlap (stacked), rather than the previous
             // line filling a width and this one returning to a left margin the way a real wrap does.
             // Normal prose never trips this, since a wrapped line's predecessor fills most of the width.
-            // Only fold when BOTH pieces are 1-2 characters (a two-digit day "1"/"1", or "Su"/"n"): a
-            // longer stacked line such as "12"/"Jan" or "Yes"/"No" is two real tokens and must keep its
-            // space. Requiring <=2 chars (not a width test that a 3-letter word also passes) is what
-            // keeps ordinary short stacked lines from being glued together.
+            const prevTrim = prevText.trim();
             const curText = lineTextOf(line).trim();
-            const shortPrev = prevText.trim().length <= 2;
-            const shortCur = curText.length <= 2;
-            const overlap = Math.min(prev.x + prev.width, line.x + line.width) - Math.max(prev.x, line.x);
-            const stacked = overlap > 0.5 * (Math.min(prev.width, line.width) || 1);
-            // Only fold when the join plausibly forms ONE token: an all-digit stack (a 2-digit day "1"/"1"
-            // -> "11") or a lower-case continuation of a word ("Su"/"n" -> "Sun"). Two stacked upper-case
-            // abbreviations ("US"/"UK") or a digit-over-letter pair are two real tokens and keep their space.
-            const bothDigits = /^\d+$/.test(prevText.trim()) && /^\d+$/.test(curText);
-            const lowerContinuation = /^[\p{Ll}]/u.test(curText);
-            const glyphStack = shortPrev && shortCur && stacked && (bothDigits || lowerContinuation);
+            let glyphStack = false;
+            if (prevTrim.length <= 2 && curText.length <= 2) {
+                const overlap = Math.min(prev.x + prev.width, line.x + line.width) - Math.max(prev.x, line.x);
+                const stacked = overlap > 0.5 * (Math.min(prev.width, line.width) || 1);
+                if (stacked) {
+                    // When a ruled cell's bounds are known, a stack aligned with generous spare room on the
+                    // opposite side (available inner width exceeding both pieces plus an em) was never forced
+                    // to wrap by a narrow column (e.g. "6"/"5" stacked on two lines of a wide cell). Centered
+                    // stacks in a narrow padded cell leave equal margins on both sides, so their inner width
+                    // stays at the glyph width and still qualifies as a wrap.
+                    const fitsInCell = !!cellBox
+                        && cellBox.width - 2 * Math.min(
+                            Math.max(0, Math.min(prev.x, line.x) - cellBox.x),
+                            Math.max(0, cellBox.x + cellBox.width - Math.max(prev.x + prev.width, line.x + line.width)),
+                        ) > prev.width + line.width + (group.fontSize || 12);
+                    if (!fitsInCell) {
+                        // Only fold when the join plausibly forms ONE token wrapped by a narrow column:
+                        // - a single 2-digit number split 1-digit-over-1-digit on a 2-line group (a calendar
+                        //   day "1"/"1" -> "11"), NOT multi-digit stacked values ("14"/"13"/"13", "12"/"6")
+                        //   or 3+-line stacks of single digits ("1"/"2"/"3");
+                        // - or a lower-case continuation of a word after a letter ("Su"/"n" -> "Sun"), so
+                        //   upper-case abbreviations ("US"/"UK") and digit-over-letter pairs ("12"/"kg")
+                        //   keep their space.
+                        const bothDigits = group.lines.length === 2 && /^\d$/.test(prevTrim) && /^\d$/.test(curText);
+                        const lowerContinuation = /\p{L}\p{M}*$/u.test(prevTrim) && /^[\p{Ll}]/u.test(curText);
+                        glyphStack = bothDigits || lowerContinuation;
+                    }
+                }
+            }
             // Chinese and Japanese set no spaces between words: a line of them wrapped onto the next is joined
             // without one, as is a line of them with no space in it whose break fell in a Latin word (a space went
             // into words: "研讨会很有 用", "Go ogle"). Korean sets spaces, and keeps its join.

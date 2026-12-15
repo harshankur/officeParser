@@ -2563,7 +2563,7 @@ function geometricNodes(runs: RawRun[], pageCtx: PageContext, docCtx: DocContext
     // Tables drawn with ruling lines first, from the lines themselves (see rulings); their text is theirs.
     const ruled = detectGridTables ? ruledTables(ruledFrames(shapes, pageCtx.authoredW, pageCtx.authoredH), runs, {
         cfg: pdfCfg,
-        content: cellRuns => blockToNodes(joinMarkerLines(buildLines(cellRuns, pdfCfg, pageCtx.rtl)), pageCtx, docCtx),
+        content: (cellRuns, cellBox) => blockToNodes(joinMarkerLines(buildLines(cellRuns, pdfCfg, pageCtx.rtl)), pageCtx, docCtx, undefined, cellBox),
         bounds: box => emitBounds(box, pageCtx, pdfCfg),
     }) : { tables: [], consumed: new Set<RawRun>(), combs: [] as RawRun[] };
     if (ruled.consumed.size) runs = runs.filter(r => !ruled.consumed.has(r));

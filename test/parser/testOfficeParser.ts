@@ -4303,6 +4303,74 @@ async function testPdfSmoke(): Promise<FeatureTest[]> {
         } catch (e: any) {
             add('cjk_wrapped_chrome.pdf fonts', false, 'parsed', e?.message || String(e));
         }
+
+        // Ruled table cells with stacked numeric counts keep spaces between lines rather than concatenating
+        // them into one number (issue #170: 14/13/13 -> "14 13 13", 11/11/12/6 -> "11 11 12 6", 6/5 -> "6 5").
+        try {
+            const stream = Buffer.from(
+                '0.5 w\n' +
+                '40 40 230 190 re S\n' +
+                '160 40 m 160 230 l S\n' +
+                '40 204 m 270 204 l S\n' +
+                '40 156 m 270 156 l S\n' +
+                '40 96 m 270 96 l S\n' +
+                '40 58 m 270 58 l S\n' +
+                'BT /F1 10 Tf 49 214 Td (Subject) Tj ET\n' +
+                'BT /F1 10 Tf 169 214 Td (Questions) Tj ET\n' +
+                'BT /F1 10 Tf 49 191 Td (Physics) Tj 0 -11.5 Td (Chemistry) Tj 0 -11.5 Td (Biology) Tj ET\n' +
+                'BT /F1 10 Tf 171 191 Td (14) Tj 0 -11.5 Td (13) Tj 0 -11.5 Td (13) Tj ET\n' +
+                'BT /F1 10 Tf 49 143 Td (Math) Tj 0 -11.5 Td (Stats) Tj 0 -11.5 Td (Logic) Tj 0 -11.5 Td (Lab) Tj ET\n' +
+                'BT /F1 10 Tf 171 143 Td (11) Tj 0 -11.5 Td (11) Tj 0 -11.5 Td (12) Tj 0 -11.5 Td (6) Tj ET\n' +
+                'BT /F1 10 Tf 49 83 Td (Part A) Tj 0 -11.5 Td (Part B) Tj ET\n' +
+                'BT /F1 10 Tf 171 83 Td (6) Tj 0 -11.5 Td (5) Tj ET\n' +
+                'BT /F1 10 Tf 49 46 Td (Same line) Tj ET\n' +
+                'BT /F1 10 Tf 171 46 Td (123456) Tj ET\n',
+            );
+            const objects = [
+                Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'),
+                Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+                Buffer.from('<< /Type /Page /MediaBox [0 0 310 260] /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>'),
+                Buffer.from('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'),
+                Buffer.concat([Buffer.from(`<< /Length ${stream.length} >>\nstream\n`), stream, Buffer.from('endstream')]),
+            ];
+            const parts: Buffer[] = [Buffer.from('%PDF-1.4\n')];
+            const offsets: number[] = [];
+            let pos = parts[0].length;
+            objects.forEach((obj, idx) => {
+                offsets.push(pos);
+                const body = Buffer.concat([Buffer.from(`${idx + 1} 0 obj\n`), obj, Buffer.from('\nendobj\n')]);
+                parts.push(body);
+                pos += body.length;
+            });
+            const xref = pos;
+            let trailer = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+            for (const off of offsets) trailer += `${String(off).padStart(10, '0')} 00000 n \n`;
+            trailer += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+            parts.push(Buffer.from(trailer));
+            const pdfBytes = Buffer.concat(parts);
+
+            for (const ignorePageGeometry of [false, true]) {
+                const ast = await OfficeParser.parseOffice(pdfBytes, { ocr: false, ignorePageGeometry });
+                const table = (ast.content[0]?.children || []).find((n: any) => n.type === 'table') as any;
+                const col1 = (table?.children || []).map((r: any) => String(r.children?.[1]?.text || '').trim());
+                const expectedCol = ['Questions', '14 13 13', '11 11 12 6', '6 5', '123456'];
+                const chunksRes = await ast.to('chunks', { chunksConfig: { splitBy: 'page', strategy: 'document-structure' } });
+                const chunkText = (chunksRes.value as any[]).map((c: any) => c.text).join('\n');
+                const flatText = String((await ast.to('text', { textConfig: { preserveLayout: false } })).value);
+                const ok = JSON.stringify(col1) === JSON.stringify(expectedCol)
+                    && chunkText.includes('| Physics Chemistry Biology | 14 13 13 |')
+                    && !chunkText.includes('141313')
+                    && !chunkText.includes('1111126')
+                    && flatText.includes('14 13 13')
+                    && flatText.includes('11 11 12 6')
+                    && flatText.includes('6 5')
+                    && flatText.includes('123456');
+                add(`Stacked cell numbers stay separated (ignorePageGeometry=${ignorePageGeometry})`, ok,
+                    JSON.stringify(expectedCol), JSON.stringify(col1));
+            }
+        } catch (e: any) {
+            add('Stacked cell numbers parse', false, 'parsed', e?.message || String(e));
+        }
     }
 
     return results;
