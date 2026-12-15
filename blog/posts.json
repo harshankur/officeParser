@@ -32,6 +32,15 @@
             "deck": "A footnote whose text is javascript:... is a link to a renderer that has no footnotes. 8.9.1 makes a guard the link's destination. And RFC 3986 says a relative reference has no colon in its first segment, which is the one rule that now finds a scheme."
         },
         {
+            "slug": "a-formula-is-a-program",
+            "title": "A Formula Is a Program: LaTeX Math From a Document You Did Not Write",
+            "shortTitle": "A Formula Is a Program",
+            "category": "security",
+            "published": "2026-12-16",
+            "description": "officeParser writes a document's formulas into LaTeX as they are, and TeX runs them. Why 8.9.0's list of refused commands could not hold, why its \\providecommand fallback never ran, how 8.9.1 writes every command it does not know as its name, and the arguments a formula leaves in the .aux file, which is read back as TeX.",
+            "deck": "A refuse list missed hyperref's form button and plain TeX's loop. 8.9.1 keeps a command live only if it knows it as math. Then the reviews found the side door: a label, a tag or a caption written to the .aux and read back. Nothing here was compiled, and the post says which parts are reasoned."
+        },
+        {
             "slug": "markdown-inside-an-html-table",
             "title": "Markdown Inside an HTML Table: Where a Reader Cuts the Lines",
             "shortTitle": "Markdown Inside an HTML Table",

@@ -1,0 +1,229 @@
+<p>
+    When officeParser writes LaTeX, a document's text is escaped: a backslash becomes
+    <code>\textbackslash{}</code>, a brace <code>\{</code>, and nothing the document says can become a command. A
+    formula is the exception. Its text is LaTeX already, from <code>$...$</code> in Markdown, a LaTeX file, or the TeX
+    form of an equation in HTML or EPUB, and the generator writes it as it is, because that is the only way to
+    typeset it. When the output is compiled, TeX runs it. A formula is a program in a language with no fixed
+    vocabulary.
+</p>
+<p>
+    This is the third of four posts on what 8.9.1 fixes. The <a href="post:when-a-code-span-is-not-code">first</a>
+    and <a href="post:read-as-a-link">second</a> were about Markdown. This one is about the formula filter, and it
+    comes with a caveat I will repeat at the end: no TeX engine was available while I did this work, so nothing in
+    it was compiled. What TeX does with the output is reasoned from TeX's and LaTeX's own definitions; what
+    officeParser writes was run, and is printed as it came out.
+</p>
+
+<h2>A List of What Not to Allow</h2>
+<p>
+    8.9.0 checked each formula against a list of commands it refuses: 136 names and 14 prefixes. They are the
+    obvious ones. <code>\input</code> and <code>\openin</code> read files, <code>\write</code>,
+    <code>\immediate</code> and <code>\openout</code> write them (and <code>\write18</code> runs a program where shell
+    escape is on), <code>\catcode</code> changes how the rest of the file is read, <code>\def</code>,
+    <code>\let</code> and the <code>\new...</code> family redefine commands, <code>\csname</code> builds a command's
+    name from text. A formula using one is written as text, with a warning. That part is still there in 8.9.1.
+</p>
+<p>
+    The trouble is everything else. LaTeX and its packages define thousands of commands, and the output loads some
+    of them: a whole document officeParser writes loads <code>hyperref</code> (an article directly, a beamer deck
+    through beamer itself). hyperref defines
+    <code>\PushButton</code>, a PDF form button whose <code>onclick</code> option is JavaScript for the viewer. Plain
+    TeX's <code>\loop</code>, which LaTeX keeps, repeats until a condition is false, and <code>\iftrue</code> never is.
+    Neither is on the list. From Markdown, 8.9.0 wrote both formulas live:
+</p>
+<pre><code>Press $\PushButton[onclick={app.alert(1)}]{x}$ now.
+Wait $\loop\iftrue\repeat$ forever.</code></pre>
+<p>
+    A list of what not to allow is a bet that its author knows every command of every package the output loads, and
+    every one a later version adds. No list wins that bet.
+</p>
+
+<h3>The definition that never ran</h3>
+<p>
+    8.9.0 did have a second line of defence, and it looked sound. For each command in a formula that no package the
+    output loads was known to define, the preamble gave a definition that prints the command's name, so the document
+    still compiles and shows where the unknown command was. For the button, 8.9.0's preamble held:
+</p>
+<pre><code>\AtBeginDocument{%
+  \providecommand{\PushButton}{\texttt{\textbackslash PushButton}}%
+}</code></pre>
+<p>
+    <code>\providecommand</code> defines a command only if no command of that name exists yet. That is what makes it
+    polite, and here it is the flaw: hyperref defines <code>\PushButton</code>, and by <code>\begin{document}</code>,
+    when <code>\AtBeginDocument</code> runs this, it has. The line does nothing, and the formula runs the real
+    command. The same holds for anything the kernel, the class or a loaded package defines: the definitions that
+    mattered were exactly the ones that never took effect.
+</p>
+
+<h2>A List of What to Allow</h2>
+<p>
+    8.9.1 turns the list round. A command in a formula stays live only if the generator knows it as math:
+</p>
+<ul>
+    <li>
+        one of 1,236 names the kernel, <code>fontmath.ltx</code>, amsmath and amssymb define (the list predates
+        8.9.1: the generator used it to choose the packages a document needs, and it was made by reading those files'
+        command names and keeping the ones <code>\ifcsname</code> found defined under TeX Live 2026; 8.9.1 took a few
+        out that act outside a formula);
+    </li>
+    <li>the 19 old font and size commands the document classes define, such as <code>\bf</code>, <code>\cal</code> and <code>\large</code>;</li>
+    <li>a command of a package the generator loads for formulas, or a siunitx unit in a formula that uses siunitx.</li>
+</ul>
+<p>
+    Any other name is written in the formula as its own name, in braces so that it stays one argument, and the
+    preamble defines nothing. The same Markdown through 8.9.1:
+</p>
+<pre><code>Press ${\texttt{\textbackslash PushButton}}[onclick={app.alert(1)}]{x}$ now.
+Wait ${\texttt{\textbackslash loop}}{\texttt{\textbackslash iftrue}}{\texttt{\textbackslash repeat}}$ forever.</code></pre>
+<p>
+    What a class, hyperref or any other package defines under that name no longer matters, because the name is never
+    a command in the output. A warning lists the names. Ordinary formulas are untouched:
+</p>
+<pre><code>The ratio $\frac{a}{b} + \alpha^2 \le \sqrt{x}$ holds.
+A set $\cal L$ and $\root 3 \of x$.</code></pre>
+<p>
+    <code>\of</code> needed a rule of its own. It is not a command but the token <code>\root</code> reads its index
+    up to, so the first <code>\of</code> after each <code>\root</code> is left alone, and any other <code>\of</code> is
+    a name like the rest.
+</p>
+
+<h2>What a Formula Leaves in the .aux File</h2>
+<p>
+    That closes the front door. The audit's finding stopped there; the two reviews of the fix found the side door,
+    and it is the more interesting part.
+</p>
+<p>
+    LaTeX resolves references in two passes. <code>\label{k}</code> writes a line to the <code>.aux</code> file,
+    <code>\newlabel{k}{...}</code> with the number and the page, and the next compile reads the <code>.aux</code> back
+    at <code>\begin{document}</code> so that <code>\ref{k}</code> can print the number. The <code>.aux</code> is read
+    as TeX. So anything a formula can get into it runs on the next compile, and the file is not read the way the
+    document is:
+</p>
+<ul>
+    <li>
+        <strong>Caret notation.</strong> TeX reads two carets and two hexadecimal digits as one character:
+        <code>^^5c</code> is a backslash, <code>^^7b</code> and <code>^^7d</code> are braces. (XeTeX and LuaTeX also
+        read four and six carets.) A formula holding <code>^^</code> was refused in 8.9.0 already, since the
+        <code>.tex</code> file itself is read this way. But what goes into the <code>.aux</code> is written after
+        expansion: in <code>k^\empty^5c</code> no two carets touch, and <code>\empty</code> expands to nothing when
+        the label is written, so the file holds <code>k^^5c</code>.
+    </li>
+    <li>
+        <strong><code>@</code> is a letter there.</strong> LaTeX reads the <code>.aux</code> with <code>@</code> as a
+        letter, so <code>\@</code> followed by letters, two tokens in the document, is one command name in the file.
+        amsmath's <code>\tag{X}</code> makes X the equation's label text, unexpanded, and a <code>\label</code> in the
+        same display writes it into the <code>.aux</code>. With <code>\protect</code> in front, <code>\@</code> is
+        written as it is, and <code>\ref</code> then typesets the command it now names.
+    </li>
+    <li>
+        <strong>Captions.</strong> A caption's text goes into the <code>.aux</code> too: for the list of figures, and
+        through nameref (which hyperref loads) as the name of a label that follows it.
+    </li>
+</ul>
+<p>
+    A heading was no route: its text for the contents, the bookmark and nameref was already written in its short
+    form, escaped, <code>\section[{Growth as y = x\textasciicircum{}2}]{Growth as $y = x^2$}</code>.
+</p>
+
+<h3>The first rule, and what was wrong with it</h3>
+<p>
+    The fix after the first review answered the caret by refusing any formula in which a caret was followed by
+    nothing but spaces and commands and then another caret, on the reasoning that any command might expand to
+    nothing. That refused
+    ordinary physics. The build after the first review wrote this as text, with a warning about <code>^^</code>:
+</p>
+<pre><code>Contract \texttt{\textbackslash{}gamma\textasciicircum{}\textbackslash{}mu \textbackslash{}gamma\textasciicircum{}\textbackslash{}nu} and ...</code></pre>
+<p>
+    for <code>$\gamma^\mu \gamma^\nu$</code>, which holds no <code>^^</code> and could not leave one even in a
+    file: TeX writes a command such as <code>\mu</code> as its name with a space after it, which keeps two carets
+    apart.
+    Only a command that expands to nothing joins them. And the rule missed the <code>\tag</code> route, which needs
+    no caret at all: <code>x \tag{\protect\@foo} \label{k}</code> was still written live by that build.
+</p>
+<p>
+    Both mistakes had one cause. The rule treated the whole formula as if LaTeX wrote it to a file. It does not: a
+    formula's body is typeset, and typesetting reads it once, the way the document is read. What is written to a
+    file and read back is a few arguments: a label's name, a tag's text, a caption. The rule belongs on those.
+</p>
+
+<h3>The rule now</h3>
+<ul>
+    <li>
+        <strong>A label's name</strong> (<code>\label</code>, <code>\ref</code>, <code>\eqref</code>,
+        <code>\pageref</code>) is one braced group of letters, marks and digits of any script, spaces and
+        <code>: . _ - + / * ! ? , ; ' ( ) [ ] = | @</code>. Nothing in that set is expanded by TeX or read as
+        notation, so the name LaTeX writes and reads back is the name as typed.
+    </li>
+    <li>
+        <strong>A tag's text</strong> (<code>\tag</code>, <code>\tag*</code>) is one braced group with no
+        <code>@</code> and no <code>^</code> at any depth. Without <code>@</code>, nothing can join letters into
+        another name in the <code>.aux</code>; without <code>^</code>, no caret pair can form, whatever expands to
+        nothing.
+    </li>
+    <li>
+        <strong><code>\protect</code> and <code>\empty</code> are no longer known</strong>, so they print as their
+        names. <code>\protect</code> exists to carry a token unexpanded into a file, and <code>\empty</code> is the
+        known command that expands to nothing. Neither has a use in a formula.
+    </li>
+    <li>
+        <strong>A caption holding a live formula gets a short form</strong>, as a heading has, and it is the short
+        form, escaped, that goes to the <code>.aux</code>:
+        <code>\captionof{figure}[{Growth as y = x\textasciicircum{}2 goes}]{Growth as $y = x^2$ goes}</code>. A
+        caption with no formula is written as before. Where there is no short form (a slide's frame title, the title
+        block), a formula holding <code>@</code> is refused.
+    </li>
+</ul>
+<p>
+    A formula that breaks a rule is written as text with the <code>MATH_WRITTEN_AS_TEXT</code> warning, inline as
+    <code>\texttt{...}</code> and as a display in <code>verbatim</code>:
+</p>
+<pre><code>See \texttt{x \textbackslash{}label\{k\textasciicircum{}\textbackslash{}empty\textasciicircum{}5cfoo\}} here.
+
+\begin{verbatim}
+x \tag{\protect\@foo} \label{k}
+\end{verbatim}</code></pre>
+<p>
+    Honest labels and tags are written as they were,
+    <code>E = mc^2 \tag{1.2} \label{eq:energy}</code> and <code>$\eqref{eq:energy}$</code> included, and
+    <code>$\gamma^\mu \gamma^\nu$</code> and <code>$(x-\mu)^\top \Sigma^{-1}$</code> are formulas again, as in
+    8.9.0.
+</p>
+
+<h2>What Was Reasoned and What Was Run</h2>
+<p>
+    I want to be exact here, because LaTeX is where it is easiest to sound sure. Every output in this post is what
+    officeParser 8.9.0, the build after the first review, or 8.9.1 wrote, run on the inputs shown. None of it was
+    compiled: no TeX engine was on the machine during this work. So these are reasoned, not observed:
+</p>
+<ul>
+    <li>what hyperref's button does in a viewer, and that the loop never ends;</li>
+    <li>that <code>\providecommand</code> inside <code>\AtBeginDocument</code> left hyperref's definition in place;</li>
+    <li>
+        the <code>.aux</code> routes, from the definitions of <code>\label</code>, <code>\protected@write</code>,
+        amsmath's <code>\tag</code>, <code>\caption</code> and nameref;
+    </li>
+    <li>that every formula 8.9.1 writes live still compiles.</li>
+</ul>
+<p>
+    The reasoning is the same kind that found the routes in the first place, and each rule is narrow enough to check
+    by reading. But a compile is the only proof, and I have not run one for this release.
+</p>
+
+<h2>What It Does Not Do</h2>
+<ul>
+    <li>
+        A formula is still TeX, and TeX is a programming language. If you compile LaTeX made from documents you did
+        not write, compile it with shell escape off (<code>-no-shell-escape</code>), in a place you can afford to
+        lose, with a time limit. The filter narrows what a formula can do; it is not a sandbox.
+    </li>
+    <li>
+        A formula that uses a command outside the known list prints its name, also where the class or a loaded
+        package defines it and 8.9.0 left it live. The warning names every such command, so a document that needs
+        one shows where.
+    </li>
+</ul>
+<p>
+    The last post is about the small channels: file names, a password, a terminal, a script tag and a release
+    pipeline. The fixes are in the
+    <a href="https://github.com/harshankur/officeParser/blob/master/CHANGELOG.md">changelog</a> under 8.9.1.
+</p>
