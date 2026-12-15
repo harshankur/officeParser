@@ -191,7 +191,7 @@ export function ruledFrames(shapes: readonly PdfShape[] | undefined, pageW: numb
 /** What turns a cell's runs into its content, and a box into the AST's. */
 export interface CellLayout {
     cfg: PdfLayoutConfig;
-    content: (runs: RawRun[]) => OfficeContentNode[];
+    content: (runs: RawRun[], cellBox?: NodeBounds) => OfficeContentNode[];
     bounds: (box: NodeBounds) => NodeBounds | undefined;
 }
 
@@ -408,7 +408,8 @@ export function ruledTables(frames: RuledFrame[], runs: readonly RawRun[], layou
         const rows: OfficeContentNode[] = [];
         f.cells.forEach((c, i) => {
             for (const r of contents[i]) consumed.add(pieceOf.get(r) ?? r);
-            const children = layout.content(contents[i]);
+            const pageBox = { x: f.xs[c.col], y: f.ys[c.row], width: f.xs[c.col + c.colSpan] - f.xs[c.col], height: f.ys[c.row + c.rowSpan] - f.ys[c.row] };
+            const children = layout.content(contents[i], pageBox);
             // A table inside the cell, among its paragraphs by its place.
             for (const inner of innerOf.get(i) ?? []) {
                 const y = inner.bounds?.y ?? 0;
@@ -419,7 +420,6 @@ export function ruledTables(frames: RuledFrame[], runs: readonly RawRun[], layou
             if (c.colSpan > 1) meta.colSpan = c.colSpan;
             if (c.rowSpan > 1) meta.rowSpan = c.rowSpan;
             const cell: OfficeContentNode = { type: 'cell', text: children.map(n => n.text || '').join('\n').trim(), children, metadata: meta };
-            const pageBox = { x: f.xs[c.col], y: f.ys[c.row], width: f.xs[c.col + c.colSpan] - f.xs[c.col], height: f.ys[c.row + c.rowSpan] - f.ys[c.row] };
             CELL_PAGE_BOX.set(cell, pageBox);
             const box = layout.bounds(pageBox);
             if (box) cell.bounds = box;
