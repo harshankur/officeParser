@@ -18,7 +18,7 @@
             "title": "When a Code Span Is Not Code: Markdown's HTML Blocks",
             "shortTitle": "When a Code Span Is Not Code",
             "category": "security",
-            "published": "2026-12-16",
+            "published": "2026-12-17",
             "description": "A line that starts with a tag opens a Markdown HTML block, where backticks are plain characters, so code officeParser 8.9.0 wrote there was raw HTML. Why tracking it through the document tree failed, and how 8.9.1 keeps a code span or fence only where it is provably code to every renderer.",
             "deck": "A centred paragraph is a line of HTML, and the inline code in it went to the page as markup. Two builds of the fix asked where code stood in the tree, then whether it stood in a block. 8.9.1 asks the other question: is this provably code?"
         },
@@ -27,7 +27,7 @@
             "title": "Read as a Link: Footnotes, Front Matter and a Colon in the Wrong Place",
             "shortTitle": "Read as a Link",
             "category": "security",
-            "published": "2026-12-16",
+            "published": "2026-12-17",
             "description": "A renderer without footnotes reads a footnote as a link reference definition, and one without front matter or abbreviations reads them as text, so officeParser 8.9.0's Markdown could link to a script. And .uno:Quit passed every link check because a pattern looked for a well-formed scheme. What 8.9.1 writes instead.",
             "deck": "A footnote whose text is javascript:... is a link to a renderer that has no footnotes. 8.9.1 makes a guard the link's destination. And RFC 3986 says a relative reference has no colon in its first segment, which is the one rule that now finds a scheme."
         },
@@ -36,7 +36,7 @@
             "title": "A Formula Is a Program: LaTeX Math From a Document You Did Not Write",
             "shortTitle": "A Formula Is a Program",
             "category": "security",
-            "published": "2026-12-16",
+            "published": "2026-12-17",
             "description": "officeParser writes a document's formulas into LaTeX as they are, and TeX runs them. Why 8.9.0's list of refused commands could not hold, why its \\providecommand fallback never ran, how 8.9.1 writes every command it does not know as its name, and the arguments a formula leaves in the .aux file, which is read back as TeX.",
             "deck": "A refuse list missed hyperref's form button and plain TeX's loop. 8.9.1 keeps a command live only if it knows it as math. Then the reviews found the side door: a label, a tag or a caption written to the .aux and read back. Nothing here was compiled, and the post says which parts are reasoned."
         },
@@ -45,7 +45,7 @@
             "title": "The Small Channels: File Names, a Password, a Terminal, a Script Tag and a Release Pipeline",
             "shortTitle": "The Small Channels",
             "category": "security",
-            "published": "2026-12-16",
+            "published": "2026-12-17",
             "description": "Six fixes in officeParser 8.9.1 around a document's text rather than in it: attachment names made safe to use as file names, the password kept out of the AST, control characters kept from a terminal, the Chart.js tag pinned with Subresource Integrity, a page number format written into XML, and a release workflow whose publishing job runs no third-party code.",
             "deck": "A picture's name from inside a document, a password in ast.config, an escape sequence printed by the CLI, a script address with no version, a format name in a Word attribute, and an npm publish that would have looked for a GitHub repository. Each is short to fix once seen."
         },

@@ -5,13 +5,13 @@
     <link>https://officeparser.harshankur.com/blog/</link>
     <description>How document formats work inside, how officeParser reads and writes them, where it falls short, and how to chunk documents for retrieval. Written by Harsh Ankur, author of officeParser.</description>
     <language>en</language>
-    <lastBuildDate>Wed, 16 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Thu, 17 Dec 2026 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://officeparser.harshankur.com/blog/feed.xml" rel="self" type="application/rss+xml"/>
     <item>
       <title>When a Code Span Is Not Code: Markdown&#39;s HTML Blocks</title>
       <link>https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html</link>
       <guid isPermaLink="true">https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html</guid>
-      <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
       <dc:creator>Harsh Ankur</dc:creator>
       <category>Security &amp; War Stories</category>
       <description>A line that starts with a tag opens a Markdown HTML block, where backticks are plain characters, so code officeParser 8.9.0 wrote there was raw HTML. Why tracking it through the document tree failed, and how 8.9.1 keeps a code span or fence only where it is provably code to every renderer.</description>
@@ -303,7 +303,7 @@ Later:
       <title>Read as a Link: Footnotes, Front Matter and a Colon in the Wrong Place</title>
       <link>https://officeparser.harshankur.com/blog/read-as-a-link.html</link>
       <guid isPermaLink="true">https://officeparser.harshankur.com/blog/read-as-a-link.html</guid>
-      <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
       <dc:creator>Harsh Ankur</dc:creator>
       <category>Security &amp; War Stories</category>
       <description>A renderer without footnotes reads a footnote as a link reference definition, and one without front matter or abbreviations reads them as text, so officeParser 8.9.0&#39;s Markdown could link to a script. And .uno:Quit passed every link check because a pattern looked for a well-formed scheme. What 8.9.1 writes instead.</description>
@@ -533,7 +533,7 @@ title: "\u005bclick me\u005d(javascript:alert(1))"
       <title>A Formula Is a Program: LaTeX Math From a Document You Did Not Write</title>
       <link>https://officeparser.harshankur.com/blog/a-formula-is-a-program.html</link>
       <guid isPermaLink="true">https://officeparser.harshankur.com/blog/a-formula-is-a-program.html</guid>
-      <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
       <dc:creator>Harsh Ankur</dc:creator>
       <category>Security &amp; War Stories</category>
       <description>officeParser writes a document&#39;s formulas into LaTeX as they are, and TeX runs them. Why 8.9.0&#39;s list of refused commands could not hold, why its \providecommand fallback never ran, how 8.9.1 writes every command it does not know as its name, and the arguments a formula leaves in the .aux file, which is read back as TeX.</description>
@@ -771,7 +771,7 @@ x \tag{\protect\@foo} \label{k}
       <title>The Small Channels: File Names, a Password, a Terminal, a Script Tag and a Release Pipeline</title>
       <link>https://officeparser.harshankur.com/blog/the-small-channels.html</link>
       <guid isPermaLink="true">https://officeparser.harshankur.com/blog/the-small-channels.html</guid>
-      <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
       <dc:creator>Harsh Ankur</dc:creator>
       <category>Security &amp; War Stories</category>
       <description>Six fixes in officeParser 8.9.1 around a document&#39;s text rather than in it: attachment names made safe to use as file names, the password kept out of the AST, control characters kept from a terminal, the Chart.js tag pinned with Subresource Integrity, a page number format written into XML, and a release workflow whose publishing job runs no third-party code.</description>
