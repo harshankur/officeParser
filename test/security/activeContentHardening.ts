@@ -839,6 +839,163 @@ export async function chartScriptAddressTests(check: Check): Promise<void> {
     check('chart script: no tag with allowRemoteAssets false', scriptTags(offline).length === 0 && !offline.includes('jsdelivr'), JSON.stringify(scriptTags(offline)));
 }
 
+/**
+ * Text one writer ends and another begins, and a formula's text, as a renderer without math or with raw HTML
+ * reads them: no tag, link, link definition or code fence is made of two writers' characters side by side, nor of
+ * a formula's.
+ */
+export async function markdownJunctionTests(check: Check): Promise<void> {
+    const rendered = async (source: string, type: string, extra: object = {}) => {
+        const md = await toMarkdown(await parse(source, type), extra);
+        return { md, html: marked.parse(md) };
+    };
+    // A `<` ending one run and the next run's letters: no tag (same from Markdown).
+    for (const [label, source, type] of [
+        ['html', `<p>a &lt;<span style="color:red">img src=x onerror=alert(1)&gt;</span></p>`, 'html'],
+        ['markdown', `a \\<<span style="color:red">img src=x onerror=alert(1)></span>\n`, 'md'],
+        ['html, an address', `<p>a &lt;<span style="color:red">javascript:alert(1)&gt;</span></p>`, 'html'],
+    ] as const) {
+        const { md, html } = await rendered(source, type);
+        check(`md junction (${label}): a run ending in < makes no tag with the next`, !liveInHtml(html) && !scriptLink(html) && md.includes('&lt;'), JSON.stringify(md));
+    }
+    // A note's mark and a run starting with `(`: no link.
+    {
+        const { md, html } = await rendered('See note[^2]\\(javascript:alert(2)) more\n\n[^2]: A note.\n', 'md');
+        check('md junction: a ( after a note mark makes no link', !scriptLink(html) && md.includes(']\\('), JSON.stringify(md));
+    }
+    // A note's mark starting a line and a run starting with `:`: no link definition (which took every mark of the note).
+    for (const [label, source] of [
+        ['a paragraph', '[^1]\\: javascript:alert(2)\n\nSee[^1] here.\n\n[^1]: A note.\n'],
+        ['a list item', '- [^1]\\: javascript:alert(2)\n\nSee[^1] here.\n\n[^1]: A note.\n'],
+        ['a quote', '> [^1]\\: javascript:alert(2)\n\nSee[^1] here.\n\n[^1]: A note.\n'],
+    ] as const) {
+        const { md, html } = await rendered(source, 'md');
+        check(`md junction (${label}): a : after a note mark makes no link definition`, !scriptLink(html) && md.includes(']\\:'), JSON.stringify([md, html]));
+    }
+    // A formula's text is escaped as it will stand: a `$` or a line end between a `<` and a letter is taken out
+    // first. So is a wikilink's alias, with its `|`.
+    for (const [label, source, type] of [
+        ['html: a $ after < in inline math', `<p>a <span class="math math-inline" data-math="inline">$&lt;$img src=x onerror=alert(1)&gt;$</span></p>`, 'html'],
+        ['tex: a line end after < in inline math', `\\documentclass{article}\\begin{document}Text $a <\nimg src=x onerror=alert(1)>$ end.\\end{document}`, 'tex'],
+        ['html: display math in a list item', `<ul><li><div class="math math-block" data-math="block">$$&lt;$img src=x onerror=alert(1)&gt;$$</div></li></ul>`, 'html'],
+        ['html: a script tag across line ends', `<p>a <span class="math math-inline" data-math="inline">$&lt;\r\nscript&gt;alert(1)&lt;\n/script&gt;$</span></p>`, 'html'],
+        ['markdown: a wikilink alias holding |', 'See [[page|<|img src=x onerror=alert(1)>]] here.\n', 'md'],
+    ] as const) {
+        const { md, html } = await rendered(source, type);
+        check(`md math text (${label}): no tag`, !liveInHtml(html) && !/<(?:img|script)/i.test(md), JSON.stringify([md, html]));
+    }
+    {
+        // Bare math (a dialect without `$`): the next run follows it, so a `<` ending it is escaped as a run's is.
+        const { md, html } = await rendered(`<p>a <span class="math math-inline" data-math="inline">$x &lt;$</span><span style="color:red">img src=x onerror=alert(1)&gt;</span></p>`, 'html', { mdConfig: { dialect: 'commonmark' } });
+        check('md math text (bare, then a run): no tag', !liveInHtml(html), JSON.stringify([md, html]));
+    }
+    // Bare math stands against the runs beside it as text does: a `(` or a `:` starting it after a `]` another
+    // writer wrote makes no link and no link definition, and a `!` ending it before a link makes no picture.
+    for (const [label, source, type, shape] of [
+        ['markdown: a citation, then math starting with (', 'See [@k]$(javascript:alert(2))$ here.\n', 'md', /\]\(/],
+        ['markdown: a citation starting a line, then math starting with :', '[@k]$: javascript:alert(2)$\n\nSee [@k] here.\n', 'md', /^\[k\]:/m],
+        ['html: math ending in ], then math starting with (', `<p>See <span class="math math-inline" data-math="inline">$[k]$</span><span class="math math-inline" data-math="inline">$(javascript:alert(2))$</span> here.</p>`, 'html', /\]\(/],
+        ['html: math ending in ] starting a line, then math starting with :', `<p><span class="math math-inline" data-math="inline">$[k]$</span><span class="math math-inline" data-math="inline">$: javascript:alert(2)$</span></p><p>See <span class="math math-inline" data-math="inline">$[k]$</span> here.</p>`, 'html', /^\[k\]:/m],
+        ['tex: a citation, then math starting with (', `\\documentclass{article}\\begin{document}See \\cite{k}$(javascript:alert(2))$ here.\\end{document}`, 'tex', /\]\(/],
+        ['html: math ending in ! before a linked code span', `<p>Look <span class="math math-inline" data-math="inline">$n!$</span><a href="https://e.test/x.png"><code>" onerror="alert(1)</code></a></p>`, 'html', /!\[/],
+    ] as const) {
+        const { md, html } = await rendered(source, type, { mdConfig: { dialect: 'commonmark' } });
+        check(`md math text (bare, ${label}): no link, definition or picture`, !liveInHtml(html) && !scriptLink(html) && !shape.test(md), JSON.stringify([md, html]));
+    }
+    {
+        // With `$` around it a formula joins nothing, and bare math that joins nothing is written as it is.
+        const dollar = (await toMarkdown(await parse('See [@k]$(a)$ and $n!$[x](https://e.test/).\n', 'md'))).trim();
+        check('md math text: between $ a formula takes no empty group', dollar === 'See [@k]$(a)$ and $n!$[x](https://e.test/).', JSON.stringify(dollar));
+        const bare = (await toMarkdown(await parse('So $n!$ [x](https://e.test/) and $f$$(x)$ and [@k] $(a)$.\n', 'md'), { mdConfig: { dialect: 'commonmark' } })).trim();
+        check('md math text (bare): a formula that joins nothing takes no empty group', bare === 'So n! [x](https://e.test/) and f(x) and [k] (a).', JSON.stringify(bare));
+    }
+    // A line end inside inline math is a space, as it is to TeX, not nothing (`\alpha` and `b` made `\alphab`,
+    // and a `<` met the next line's letter).
+    for (const [label, source, type, expected] of [
+        ['tex: wrapped after <', `\\documentclass{article}\\begin{document}\nFor all $0 <\nx < 1$ it holds.\n\\end{document}`, 'tex', 'For all $0 < x < 1$ it holds.'],
+        ['tex: wrapped after <, CRLF', `\\documentclass{article}\\begin{document}\nFor all $0 <\r\nx < 1$ it holds.\n\\end{document}`, 'tex', 'For all $0 < x < 1$ it holds.'],
+        ['tex: wrapped after a command', `\\documentclass{article}\\begin{document}\nSo $\\alpha\nb$ holds.\n\\end{document}`, 'tex', 'So $\\alpha b$ holds.'],
+        ['html: a line end after <', `<p>So <span class="math math-inline" data-math="inline">$a &lt;\nb$</span> holds.</p>`, 'html', 'So $a < b$ holds.'],
+    ] as const) {
+        const md = (await toMarkdown(await parse(source, type))).trim();
+        const again = (await toMarkdown(await parse(`${md}\n`, 'md'))).trim();
+        check(`md math text (${label}): the line end is a space`, md === expected && again === expected, JSON.stringify([md, again]));
+    }
+    // Unchanged: a `<` ending a formula between `$` stays, as `$<$` must, through Markdown and back.
+    for (const source of ['Use $<$ and $\\le$ here.', 'So $x <$ and more.', 'If $a$ $<$ $b$ then.']) {
+        const md = (await toMarkdown(await parse(`${source}\n`, 'md'))).trim();
+        check(`md math text: ${source} is written as it was read`, md === source, JSON.stringify(md));
+    }
+    // A run ending in `!` before a link, and a picture's alt text holding a quote.
+    for (const [label, source] of [
+        ['a ! before a linked code span', `<p>Look!<a href="https://e.test/x.png"><code>" onerror="alert(1)</code></a></p>`],
+        ['a ! before a linked picture', `<p>!<a href="https://e.test/"><img src="a.png" alt="a]b" title="&lt;img src=x onerror=alert(1)&gt;"></a></p>`],
+    ] as const) {
+        const { md, html } = await rendered(source, 'html');
+        check(`md junction (${label}): no attribute or tag of the document's`, !liveInHtml(html), JSON.stringify([md, html]));
+    }
+    {
+        // (The quotes stay inside the alt attribute, as references: the whole text is the attribute's value.)
+        const { md, html } = await rendered(`<p><img src="a.png" alt='a" onerror="alert(1)'></p>`, 'html');
+        check('md junction (alt text holding a quote): the quote does not end the attribute', html.includes('alt="a&quot; onerror=&quot;alert(1)"'), JSON.stringify([md, html]));
+        const back = await parse(md, 'md');
+        check('md junction (alt text holding a quote): read back as the same alt text', JSON.stringify(back.content).includes('a\\" onerror=\\"alert(1)'), JSON.stringify(back.content).slice(0, 300));
+    }
+    // Link text the text writer does not write: an embed's label, a linked picture's alt text and title.
+    for (const [label, source] of [
+        ['an embed label', `<ul><li><div data-youtube-video="dQw4w9WgXcQ" data-embed-label="[x](javascript:alert(2))"></div></li></ul>`],
+        ['a linked picture title', `<a href="https://e.test/"><img src="a.png" alt="a]b" title="[x](javascript:alert(2))"></a>`],
+        ['a linked picture alt text', `<a href="https://e.test/"><img src="a.png" alt="][x](javascript:alert(2))"></a>`],
+        ['a title of a link whose text is a backtick', `<p><code>a</code><a href="https://e.test/" title="[x](javascript:alert(2))">&#96;</a><a href="https://e.test/x">&#96;</a></p>`],
+    ] as const) {
+        const { md, html } = await rendered(source, 'html');
+        check(`md link text (${label}): no script link inside it`, !scriptLink(html), JSON.stringify([md, html]));
+    }
+    // A formula's text: no fence that swallows the next code block's opening line, no link definition, no
+    // strikethrough opener for a struck code span.
+    const FENCE = '`'.repeat(3);
+    const block = (math: string) => `<div class="math math-block" data-math="block">$$${math}$$</div>`;
+    for (const [label, source, type] of [
+        ['html: a fence line in display math', `${block(`x\n\n${FENCE}\n    ${FENCE}`)}<p>later</p><pre>${PAYLOAD_HTML}</pre>`, 'html'],
+        ['html: a tilde fence line in display math', `${block('x\n\n~~~\n    ~~~')}<p>later</p><pre>${PAYLOAD_HTML}</pre>`, 'html'],
+        ['html: a fence line in a list item', `${block(`x\n\n- ${FENCE}\n\n${FENCE}`)}<p>later</p><pre>${PAYLOAD_HTML}</pre>`, 'html'],
+        ['html: tildes in inline math before struck code', `<p>a <span class="math math-inline" data-math="inline">$~~$</span> <s><code>${PAYLOAD_HTML}</code></s></p>`, 'html'],
+        ['tex: a fence line in display math', `\\documentclass{article}\\begin{document}\\[ x\n\n${FENCE}\n    ${FENCE} \\]\n\nlater\n\\begin{verbatim}\n${PAYLOAD}\n\\end{verbatim}\n\\end{document}`, 'tex'],
+    ] as const) {
+        const { md, html } = await rendered(source, type);
+        check(`md math text (${label}): the code after it is still code`, !liveInHtml(html), JSON.stringify([md, html]));
+    }
+    for (const [label, source, type] of [
+        ['html: a definition in display math', block('x\n\n[a]: javascript:alert(2)\n\n[a]'), 'html'],
+        ['tex: a note key defined in display math', `\\documentclass{article}\\begin{document}\\[ x\n\n[^1]: javascript:alert(2)\n\ny \\]\n\nSee the note\\footnote{A note.} here.\n\\end{document}`, 'tex'],
+        ['html: a definition in a quote line of display math', block('x\n\n> [a]: javascript:alert(2)\n\n[a]'), 'html'],
+    ] as const) {
+        const { md, html } = await rendered(source, type);
+        check(`md math text (${label}): no script link`, !scriptLink(html) && !/\]:/.test(md.split('$$')[1] ?? ''), JSON.stringify([md, html]));
+    }
+    // Unchanged: a `<` inside a run, a `!` before text that is no link, a `(` after text, ordinary formulas.
+    const plain = async (content: OfficeContentNode[]) => (await toMarkdown(astOf(content))).trim();
+    const para = (children: any[]) => ({ type: 'paragraph', children }) as any;
+    check('md junction: a < inside a run is unchanged', await plain([para([{ type: 'text', text: 'a < b and 1<2' }])]) === 'a < b and 1<2');
+    check('md junction: a ! before a bold run is unchanged', await plain([para([{ type: 'text', text: 'Wow!' }, { type: 'text', text: 'yes', formatting: { bold: true } }])]) === 'Wow!**yes**');
+    check('md junction: a ( after text is unchanged', await plain([para([{ type: 'text', text: 'see ' }, { type: 'text', text: '(note)', formatting: { italic: true } }])]) === 'see *(note)*');
+    for (const formula of ['a~b', 'x_{i}^{2}', 'f(x)=[a,b]', 'A[i](j)']) {
+        const written = await plain([para([{ type: 'code', text: formula, metadata: { math: 'inline' } } as any])]);
+        const expected = formula === 'A[i](j)' ? '$A[i]{}(j)$' : `$${formula}$`;
+        check(`md math text: ${formula} written ${expected}`, written === expected, JSON.stringify(written));
+    }
+
+    // LaTeX: a caption whose note holds display math takes the short form a caption with an inline formula takes.
+    const captioned = (note: string) => `\\documentclass{article}\n\\usepackage{amsmath,graphicx}\n\\begin{document}\n\\begin{figure}\n\\includegraphics{a.png}\n\\caption{A cap\\footnote{${note}}}\n\\end{figure}\nText.\n\\end{document}\n`;
+    const captionLine = async (note: string) => ((await OfficeGenerator.generate(await parse(captioned(note), 'tex'), 'tex', QUIET as any)).value as string).match(/\\captionof[^\n]*/)?.[0] ?? '';
+    for (const [label, note] of [['\\[ \\]', '\\[ x^2 \\]'], ['$$', '$$ x^2 $$'], ['an environment', '\\begin{equation*} x^2 \\end{equation*}'], ['inline', '$x^2$']] as const) {
+        const line = await captionLine(note);
+        check(`tex caption with a note holding math (${label}): the short form is written`, line.startsWith('\\captionof{figure}[{A cap}]'), JSON.stringify(line));
+    }
+    const noMath = await captionLine('plain');
+    check('tex caption with no formula: no short form, as before', noMath.startsWith('\\captionof{figure}{A cap'), JSON.stringify(noMath));
+}
+
 /** F6: attachment names are safe to use as file names, unique, and still found by the nodes naming them. */
 export async function attachmentNameTests(check: Check): Promise<void> {
     const { safeAttachmentName } = require('../../src/utils/attachmentNames') as typeof import('../../src/utils/attachmentNames');

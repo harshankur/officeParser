@@ -397,7 +397,10 @@ export function escapeRtf(text: string): string {
  * immediately followed by a letter, `/`, `!` or `?`, matching how browsers detect tags), so
  * document content can't inject `<script>`/`<img onerror>` when the Markdown is rendered to
  * HTML. Nothing else changes: this is the escaping for a position where nothing decodes
- * entities (math), where encoding more would change the content.
+ * entities (math), where encoding more would change the content. It looks at the character after
+ * each `<`, so it is given the text as it will stand: a character taken out afterwards (a `$`, a
+ * line end) brought a `<` and a letter together. (A `<` ending a run of text, which another
+ * writer's text may follow, is markdownEscapeInline's.)
  */
 export function markdownEscapeTags(text: string): string {
     if (typeof text !== 'string') return '';
@@ -533,8 +536,9 @@ export function markdownEscapeInline(text: string, atLineStart = false): string 
                 if (reference.test(text)) replace(i, i + 1, '&amp;');
                 break;
             case '<':
-                // As markdownEscapeTags: only a `<` that would open a tag, comment or instruction.
-                if (/[a-zA-Z/!?]/.test(text[i + 1] ?? '')) replace(i, i + 1, '&lt;');
+                // As markdownEscapeTags: only a `<` that would open a tag, comment or instruction, or
+                // that ends the text (the next run's first character follows it).
+                if (i + 1 === text.length || /[a-zA-Z/!?]/.test(text[i + 1])) replace(i, i + 1, '&lt;');
                 break;
         }
         i++;

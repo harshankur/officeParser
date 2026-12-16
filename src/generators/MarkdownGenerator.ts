@@ -67,7 +67,8 @@ const foldLines = (value: unknown): string => String(value ?? '').replace(/[\r\n
  * which a title decodes: where the link around it is not read as one (its text holds a blank line), a
  * renderer reads the title as text, and `[x](javascript:...)` in it was a link there.
  */
-const markdownTitle = (title: unknown): string => ` "${markdownEscapePlain(foldLines(title)).replace(/[[\]]/g, '\\$&').replace(/"/g, '&quot;')}"`;
+// (An escaped `]` before a `(` as a reference, as in link text: see inertLinkText. marked 15 reads `\[x\](target)` as a link.)
+const markdownTitle = (title: unknown): string => ` "${inertLinkText(markdownEscapePlain(foldLines(title)).replace(/[[\]]/g, '\\$&')).replace(/"/g, '&quot;')}"`;
 
 /**
  * Blocks whose Markdown starts with a separator newline, so they stand apart even when they follow
@@ -148,10 +149,33 @@ const withLineFeeds = (text: string): string => text.replace(/\r(?!\n)/g, '\n');
 const inertLinkText = (markdown: string): string => markdown.replace(/(^|[^\\])((?:\\\\)*)\\\](?=\()/g, '$1$2&#93;');
 
 /**
- * A formula's text written as text (math in Markdown, which a renderer without math reads as Markdown), its `](`
- * written `]{}(`: read as Markdown, `[x](target)` in it was a link. An empty group is nothing to TeX there.
+ * A formula's text written as text (math in Markdown, which a renderer without math reads as Markdown), with an
+ * empty group, which is nothing to TeX, wherever its characters would be Markdown that changes how other text is
+ * read: after a `]` that a `(` or a `:` follows (`[x](target)` was a link, and `[x]: target` on a line of display
+ * math a link definition, which a footnote's own mark then followed), and between the backticks of a run of three
+ * or more and the tildes of a run of two or more (a line of either opened a code fence no writer marked, in which
+ * the next code block's text was HTML, and `~~` paired with a struck code span's own).
  */
-const inertMathText = (latex: string): string => latex.replace(/\](?=\()/g, ']{}');
+const inertMathText = (latex: string): string =>
+    latex.replace(/\](?=[(:])/g, ']{}').replace(/`{3,}|~{2,}/g, run => run.split('').join('{}'));
+
+/**
+ * A formula's text in a line of Markdown, given as it will stand (its `$` and line ends already taken out): its
+ * tags are escaped after that, since a `$` or a line end between a `<` and a letter hid the tag from the escape
+ * and left it whole. Written bare (a dialect without `$` math), it stands against the runs beside it as a run of
+ * text does, so it follows the text writer's rules, with an empty group where that writes a backslash (TeX would
+ * read the backslash): a `<` ending it is escaped (between `$` it stays, as `$<$` must), a `(` or a `:` starting
+ * it after a `]` another writer wrote (`before`, the last character written) takes `{}` first, and a `!` ending it
+ * before a link (`beforeLink`) takes `{}` after.
+ */
+const mathInLine = (latex: string, bare: boolean, before = '', beforeLink = false): string => {
+    let text = inertMathText(markdownEscapeTags(latex));
+    if (!bare) return text;
+    text = text.replace(/<$/, '&lt;');
+    if (before === ']' && /^[(:]/.test(text)) text = `{}${text}`;
+    if (beforeLink && text.endsWith('!')) text = `${text}{}`;
+    return text;
+};
 
 /** HTML-escaped text with `[`, `]` and the backtick as character references: read as the same characters by HTML, and as no link or code by Markdown. */
 const markdownInertInHtml = (html: string): string => html.replace(/[[\]`]/g, ch => `&#${ch.charCodeAt(0)};`);
@@ -766,7 +790,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
         if (this.config.ignoreInternalLinks && isInternal) return picture;
         let link = meta.link;
         if (isInternal && link.startsWith('#') && (this.config.generateIds || this.resolvedFallbackToHtml.anchors)) link = '#' + this.slugify(link.substring(1));
-        return `[${picture}](${sanitizeMarkdownUrl(link)}${meta.linkTitle ? markdownTitle(meta.linkTitle) : ''})`;
+        // (The picture is the link's text: an escaped `]` before a `(` in its alt text or title, as in a run's. See inertLinkText.)
+        return `[${inertLinkText(picture)}](${sanitizeMarkdownUrl(link)}${meta.linkTitle ? markdownTitle(meta.linkTitle) : ''})`;
     }
 
     /**
@@ -775,6 +800,12 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
      * of its text is escaped) and has no emphasis of its own, whose delimiter would join the closing
      * run. A sibling written as a code span, link or tag starts with punctuation.
      */
+    /** Whether the next sibling is written as a link: a linked run, or a picture that is a link. */
+    private nextSiblingIsLink(): boolean {
+        const next = this.nextSibling;
+        return (next?.type === 'text' || next?.type === 'image') && !!(next.metadata as { link?: unknown } | undefined)?.link;
+    }
+
     private nextSiblingStartsCleanly(trail: string): boolean {
         const next = this.nextSibling;
         if (trail || !next || next.type !== 'text') return true;
@@ -912,6 +943,15 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     let source = withLineFeeds(this.atLineStart ? (node.text || '').replace(/^[ \t]+/, '') : node.text || '');
                     if (this.nextSibling && (isBlockInLine(this.nextSibling) || isLineBreak(this.nextSibling))) source = trimEndChars(source, ' \t');
                     let text = markdownEscapeInline(source, this.atLineStart);
+                    // A `(` or a `:` right after a `]` another writer wrote (a note's mark, a wikilink, a citation,
+                    // the run before ending in one) is escaped: `[^2]` and `(target)` side by side were a link, and
+                    // `[^2]` starting a line with `: target` after it a link definition, which took every mark of
+                    // that note.
+                    if ((text.startsWith('(') || text.startsWith(':')) && this.previousOutputChar === ']') text = `\\${text}`;
+                    // A `!` ending the run before a link (a linked run, or a picture that is a link) is escaped
+                    // too: `![text](target)` is a picture, and its text the alt text, which marked 15 prints into
+                    // the attribute as it stands.
+                    if (text.endsWith('!') && this.nextSiblingIsLink()) text = `${text.slice(0, -1)}\\!`;
                     if (this.config.includeFormatting && node.formatting) {
                         // Inline code: re-wrap the RAW text in backticks. The content is literal
                         // inside a code span, so the entity-escaped form above must not show through.
@@ -1014,7 +1054,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                         // applied above, so a wikilink was the one place document text reached
                         // the output unescaped. Escaping is lossless for the alias specifically,
                         // because it lands back in a text node, which the parser entity-decodes.
-                        const alias = markdownEscapeText(node.text || '').replace(/[[\]|\r\n]+/g, '');
+                        // (Escaped after those characters are taken out: `<|img` was `<img` once the `|` was gone.)
+                        const alias = markdownEscapeText((node.text || '').replace(/[[\]|\r\n]+/g, ''));
                         // `page` lands in metadata.link, which is NOT entity-decoded on reparse,
                         // so it gets `<` dropped rather than encoded - a page name is an
                         // identifier, and `<` carries no meaning in one.
@@ -1174,7 +1215,9 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                         // Alt text on one line, escaped as text (a `]` would close the `![...]`, and a
                         // renderer reads markup in alt text), and the URL scheme neutralized.
                         // (No alt text is `![](...)`: a made-up `image` was read back as the picture's alt text.)
-                        const safeAlt = markdownEscapeInline(foldLines(meta?.altText || ''));
+                        // (Its `"` as a character reference, which alt text decodes: marked 15 prints alt text into
+                        // the attribute as it stands, where a quote ended the attribute and began another.)
+                        const safeAlt = markdownEscapeInline(foldLines(meta?.altText || '')).replace(/"/g, '&quot;');
                         const safeSrc = sanitizeMarkdownUrl(parts.src, { allowDataImage: true });
                         const imgTitle = meta?.title ? markdownTitle(meta.title) : '';
                         imageMd = withAnchors(this.linkedImage(meta, `![${safeAlt}](${safeSrc}${imgTitle})${this.renderAttributeList(meta)}`));
@@ -1286,7 +1329,7 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     const anchors = inLine || meta?.math === 'inline' ? this.deferAnchors(meta) : '';
                     const anchorsBefore = inLine || meta?.math === 'inline' ? '' : this.anchorsBefore(meta);
                     if (meta?.math === 'block' && inLine) {
-                        const mathInline = inertMathText(markdownEscapeTags(node.text || '').replace(/[$]+/g, '').replace(/(?<!\s)\s*[\r\n]+\s*/g, ' ').trim());
+                        const mathInline = mathInLine((node.text || '').replace(/[$]+/g, '').replace(/(?<!\s)\s*[\r\n]+\s*/g, ' ').trim(), this.resolvedDialect.math !== 'dollar', this.previousOutputChar, this.nextSiblingIsLink());
                         return anchors + (this.resolvedDialect.math === 'dollar' ? `$${mathInline}$` : mathInline);
                     }
                     if (meta?.math === 'block') {
@@ -1298,9 +1341,13 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                         return this.resolvedDialect.math === 'dollar' ? `${anchorsBefore || '\n'}$$\n${mathBlock}\n$$\n\n` : `${anchorsBefore || '\n'}${mathBlock}\n\n`;
                     }
                     if (meta?.math === 'inline') {
-                        // Dropping `$` and newlines is lossless here: the parser's own inline-math
-                        // recognizer is `\$(?!\s)([^$\n]+?)(?<!\s)\$`, which can never capture either.
-                        const mathInline = inertMathText(markdownEscapeTags(node.text || '').replace(/[$\r\n]+/g, ''));
+                        // The parser's own inline-math recognizer is `\$(?!\s)([^$\n]+?)(?<!\s)\$`, which
+                        // can capture neither a `$` nor a line end. A `$` is dropped. A line end inside the
+                        // formula (TeX or HTML input) is written as a space, with the blanks around it, as it
+                        // is to TeX: with nothing in its place `\alpha` and `b` on two lines made `\alphab`.
+                        // One at either end is dropped, since a blank there would end the math.
+                        const mathInline = mathInLine((node.text || '').replace(/[$]+/g, '').replace(/^[\r\n]+|[\r\n]+$/g, '').replace(/[ \t]*[\r\n]+[ \t]*/g, ' '),
+                            this.resolvedDialect.math !== 'dollar', this.previousOutputChar, this.nextSiblingIsLink());
                         return anchors + (this.resolvedDialect.math === 'dollar' ? `$${mathInline}$` : mathInline);
                     }
                     // No language name holds `<` or `>`: without them, an info string cannot open a tag
@@ -1395,7 +1442,8 @@ export class MarkdownGenerator extends BaseGenerator<'md'> {
                     // alignment). A width taken from a file as `<img onerror=...>` was written as is, raw
                     // HTML in the Markdown.
                     const dirLabel = markdownEscapePlain(foldLines(meta?.label || '').trim()).replace(/[[\]]/g, '\\$&');
-                    const linkLabel = (fallback: string) => markdownEscapeInline(foldLines(meta?.label || fallback));
+                    // (A label is link text, written as a text run's is: see inertLinkText.)
+                    const linkLabel = (fallback: string) => inertLinkText(markdownEscapeInline(foldLines(meta?.label || fallback)));
                     const dirUrl = (u: string) => sanitizeMarkdownUrl(u).replace(/[{}\s]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
                     const attrValueOk = (key: string, value: string): boolean =>
                         key === 'width' || key === 'height' ? isCssLength(value)
