@@ -196,8 +196,10 @@
             <tr>
                 <td><code>chartJsSrc</code></td>
                 <td><code>string</code></td>
-                <td>(CDN)</td>
-                <td>URL for the Chart.js script, loaded only by a page that draws a chart. <code>''</code> loads none: a chart
+                <td>Chart.js 4.5.1 on jsDelivr</td>
+                <td>URL for the Chart.js script, loaded only by a page that draws a chart. The default,
+                    <code>https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js</code>, is written with its
+                    <code>integrity</code> value and <code>crossorigin="anonymous"</code>; an address you set is written alone. <code>''</code> loads none: a chart
                     is then written as a table of its values, with a <code>CONTENT_NOT_REPRESENTABLE</code> warning
                     (<code>details.reason: 'chart'</code>). Under <code>allowRemoteAssets: false</code> it is
                     <code>''</code> unless set.</td>

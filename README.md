@@ -156,6 +156,7 @@ npx officeparser my_document --fileType=docx --to=json
 - **Values:** Flags can be passed as `--flag=value` or `--flag value`.
 - **Booleans:** Bare flags imply `true` (e.g. `--ocr` is equivalent to `--ocr=true`). Negation flags start with `no-` (e.g. `--no-ocr` is equivalent to `--ocr=false`).
 - **Nested Objects:** You can pass nested properties directly using JSON dot-notation (e.g. `--ocrConfig.language=fra` or `--htmlConfig.containerWidth=900px`).
+- **Terminal output:** printed to a terminal, a document's control characters (other than tab and line ends) are shown as U+FFFD, so a document cannot change the window title, clear the screen or write to the clipboard; binary output (PDF, DOCX, EPUB and the rest) is not printed to a terminal at all: use `--output` or a redirect. Piped and redirected output, and `--output` files, are written as they are.
 - **Images:** the CLI parses directly, so add `--extractAttachments` for images to reach *any* output (HTML/EPUB embed them, DOCX/ODT/PPTX/ODP/Markdown/native-PDF include them, and LaTeX carries PNG and JPEG images inside the `.tex`, or with `--texConfig.bundle` packages them beside it). Without it, an image node has no bytes and HTML/Markdown emit a name-only `<img src="image1.png">` reference. (The `OfficeConverter`/`convert()` API auto-enables this; the CLI does not.)
 
 ### CLI Options
@@ -168,7 +169,7 @@ npx officeparser my_document --fileType=docx --to=json
 | `--ocr` | boolean | `false` | Enable OCR for images (also requires `--extractAttachments`; OCR runs over extracted images) |
 | `--ocrConfig.language` | string | `eng` | Tesseract language(s), e.g. `deu` or `eng+fra` |
 | `--ocrConfig.preserveLayout` | boolean | `true` | Keep the line layout of recognized text |
-| `--password` | string | (none) | Password for an encrypted document (PDF, OOXML, or ODF) |
+| `--password` | string | (none) | Password for an encrypted document (PDF, OOXML, or ODF); `OFFICEPARSER_PASSWORD` is read when it is not given. Never printed in the JSON output |
 | `--allowRemoteAssets` | boolean | `true` | `false` fails with `REMOTE_ASSET_BLOCKED` where the pdf.js worker or Tesseract's files would come from the library's default CDN address, and fetches no pdf.js CMap or image decoder from it (`PDF_ASSET_UNAVAILABLE`) |
 | `--pdfCMapUrl` | string | pdfjs-dist's `cmaps/` | Folder of pdf.js's CMaps, for the text of fonts a PDF does not embed (CJK) |
 | `--pdfDecoderUrl` | string | pdfjs-dist's `wasm/` | Folder of pdf.js's image decoders (JBIG2, CCITT fax, JPEG 2000) |
@@ -1618,7 +1619,7 @@ Pass as the second argument to `parseOffice(file, config)`.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `newlineDelimiter` | `string` | `'\n'` | Joins multi-line text inside the AST's pre-flattened `.text` (RTF table cells, chart text, PDF page text); also the default for `textConfig.newlineDelimiter` in `.to('text')` when that is not set explicitly. Not read by the Word parser |
-| `password` | `string` | `''` | Password for a password-protected document. Applies to every encryptable format: PDF, encrypted OOXML (`.docx`/`.xlsx`/`.pptx`, ECMA-376 agile or standard AES), and encrypted ODF (`.odt`/`.ods`/`.odp`/`.odg`, AES-CBC with PBKDF2). A missing password rejects with `PASSWORD_REQUIRED`, a wrong one with `PASSWORD_INCORRECT`. Ignored for unencrypted files. *ODF note:* LibreOffice 24.8+ defaults to AES-256-GCM with Argon2id key derivation ("wholesome encryption"), which is not supported and rejects with `DOCUMENT_DECRYPTION_FAILED`; re-save with the classic AES-CBC/PBKDF2 scheme (or an earlier LibreOffice) to parse it |
+| `password` | `string` | `''` | Password for a password-protected document. Applies to every encryptable format: PDF, encrypted OOXML (`.docx`/`.xlsx`/`.pptx`, ECMA-376 agile or standard AES), and encrypted ODF (`.odt`/`.ods`/`.odp`/`.odg`, AES-CBC with PBKDF2). A missing password rejects with `PASSWORD_REQUIRED`, a wrong one with `PASSWORD_INCORRECT`. Ignored for unencrypted files. Not kept in `ast.config` (nor is `onPassword`), so an AST you return or log does not carry it. *ODF note:* LibreOffice 24.8+ defaults to AES-256-GCM with Argon2id key derivation ("wholesome encryption"), which is not supported and rejects with `DOCUMENT_DECRYPTION_FAILED`; re-save with the classic AES-CBC/PBKDF2 scheme (or an earlier LibreOffice) to parse it |
 | `onPassword` | `(reason: 'required' \| 'incorrect') => string \| undefined \| Promise<...>` | (none) | Called when an encrypted document needs a password `password` did not satisfy, so it can be supplied lazily or interactively (prompt, vault). Return a password to retry (asked at most `maxPasswordAttempts` times), or `undefined` to reject as above. Works for every encryptable format (PDF/OOXML/ODF); mirrors pdf.js's `onPassword` |
 | `maxPasswordAttempts` | `number` | `3` | How many times `onPassword` is asked for one document before the parse rejects. A whole number of 0 or more |
 | `allowRemoteAssets` | `boolean` | `true` | Whether the library may fall back to its built-in CDN addresses for the pdf.js worker (`pdfWorkerSrc`), pdf.js's CMaps and image decoders (`pdfCMapUrl`, `pdfDecoderUrl`) and Tesseract's worker, core and language data (`ocrConfig.workerPath`/`corePath`/`langPath`). `false` makes a parse that would use the worker's or Tesseract's default reject with `REMOTE_ASSET_BLOCKED`, naming the option to set, for an application that must make no request to another site; a CMap or decoder a document needs is then not fetched from its default, and the parse goes on without it with `PDF_ASSET_UNAVAILABLE`. An address you pass yourself is used as given. Output written from such a parse names no chart script address unless `htmlConfig.chartJsSrc` is set |
@@ -1626,7 +1627,7 @@ Pass as the second argument to `parseOffice(file, config)`.
 | `ignoreComments` | `boolean` | `false` | Ignore comments/annotations, attached by default via `node.comments[]`. Applies to DOCX, XLSX, PPTX, every ODF type (ODT/ODS/ODP/ODG), RTF (`\annotation`) and LaTeX (`% Comment (Author, date): text` lines). Source-level comments (CSV `#` rows, Markdown/HTML `<!-- -->`, LaTeX `% <!-- -->` lines) are not governed by it. See the [capability matrix](#per-format-capability-matrix) |
 | `ignoreHeadersAndFooters` | `boolean` | `false` | Skip headers & footers (populated in `ast.auxiliary.headers/footers` by default). Extracted for DOCX, PDF, ODT, RTF and LaTeX (`fancyhdr`) only; a no-op for ODS/ODP/ODG, XLSX and PPTX. See the [capability matrix](#per-format-capability-matrix) |
 | `ignoreSlideMasters` | `boolean` | `false` | Skip PPTX slide masters (populated in `ast.auxiliary.slideMasters` by default). PPTX only; ODP masters are not extracted |
-| `extractAttachments` | `boolean` | `false` | Populate `ast.attachments` with Base64 images/charts |
+| `extractAttachments` | `boolean` | `false` | Populate `ast.attachments` with Base64 images/charts. An attachment's `name` (and every node's `attachmentName`) is a label made safe to use as a file name: the document's own name without any folder, its unsafe characters written `_`, kept unique whatever its case. Its `extension` is made safe the same way. Your code still decides where files go |
 | `ocr` | `boolean` | `false` | Run Tesseract OCR on images (requires `extractAttachments: true`) |
 | `ocrConfig` | `OcrConfig` | see below | OCR settings (populated defaults: `language: 'eng'`, `preserveLayout: true`, worker/timeout defaults). See the [OCR section](#ocr-scheduler--resource-management) |
 | `includeRawContent` | `boolean` | `false` | Attach raw XML/RTF source to each node |
@@ -1772,7 +1773,7 @@ Pass as `htmlConfig` inside `GeneratorConfig`.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `standalone` | `boolean \| StandaloneConfig` | `true` | Controls the HTML "document envelope" (see below) |
-| `chartJsSrc` | `string` | jsDelivr CDN | URL for the Chart.js library, loaded only by a page that draws a chart. `''` loads none: a chart is then written as a table of its values, with a `CONTENT_NOT_REPRESENTABLE` warning. Under `allowRemoteAssets: false` it is `''` unless set |
+| `chartJsSrc` | `string` | `https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js` | URL for the Chart.js library, loaded only by a page that draws a chart. The default is written with its `integrity` value and `crossorigin="anonymous"`, so a page runs only that file; an address you set is written alone. `''` loads none: a chart is then written as a table of its values, with a `CONTENT_NOT_REPRESENTABLE` warning. Under `allowRemoteAssets: false` it is `''` unless set |
 | `containerWidth` | `string \| number` | `'auto'` | Max width of the content container. Positive number (px), CSS length string (`'900px'`, `'100%'`, `'60vw'`), or `'auto'`. Invalid values fall back to `'auto'` with an `INVALID_CONTAINER_WIDTH` warning |
 | `customCss` | `string` | `''` | Raw CSS injected into the `<style>` block; use this to override built-in styles |
 | `injections.headStart` | `string` | `''` | Raw HTML injected after `<head>` |
@@ -2385,6 +2386,11 @@ containerization, memory and time limits (a worker you can end: `abortSignal` ca
 parse already running, except a PDF's in Node, whose pdf.js it stops mid-stream), a low-privilege process, and the `abortSignal` and `decompressionLimits`
 options this library exposes. Do not rely on any single library's hardening
 as a complete defense.
+
+The same holds for what it writes. Markdown, HTML or LaTeX made from an untrusted document is still
+untrusted text: the escaping here is written against the renderers I test with, and another renderer
+may read a line differently. Put an HTML sanitizer after your Markdown renderer before you show the
+result in a page, and keep shell escape off when you compile generated LaTeX.
 
 I am the sole maintainer, with no security team behind me. I take legitimate reports seriously and
 will fix what I reasonably can, but I cannot commit to a response or resolution timeline. The
