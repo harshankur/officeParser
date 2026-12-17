@@ -343,11 +343,14 @@ export class ChunkingGenerator extends BaseGenerator<'chunks'> {
         let actualSep = '';
 
         // 1. Try splitting into sentences first
-        const sentences = this.sentencesOf(text);
+        // Without a custom boundary regex each sentence keeps the whitespace before it, so the pieces tile
+        // `text` exactly and a chunk is the source slice at its start/end offsets.
+        const keepGaps = !this.isCustomRegex;
+        const sentences = this.sentencesOf(text, keepGaps);
         const first = sentences.next(), second = sentences.next();
         if (!first.done && !second.done) {
             parts = (function* () { yield first.value; yield second.value; yield* sentences; })();
-            actualSep = ' ';
+            actualSep = keepGaps ? '' : ' ';
             chosenSep = 'SENTENCE_SPLIT'; // Internal marker to avoid hard-cut
             nextSeparators = separators;
         } else {
@@ -385,9 +388,14 @@ export class ChunkingGenerator extends BaseGenerator<'chunks'> {
         let currentChunk = '';
         let currentStart = 0;
         let absoluteOffset = 0;
+        // Sentence pieces that tile `text` (see keepGaps above)
+        const whole = keepGaps && chosenSep === 'SENTENCE_SPLIT';
 
         for (const part of parts) {
-            const candidate = currentChunk ? currentChunk + actualSep + part : part;
+            // A chunk starts at a sentence, not at the whitespace that preceded it.
+            const piece = whole && !currentChunk ? part.trimStart() : part;
+            if (!currentChunk) currentStart = absoluteOffset + part.length - piece.length;
+            const candidate = currentChunk ? currentChunk + actualSep + part : piece;
 
             if (measure(candidate) <= chunkSize) {
                 currentChunk = candidate;
@@ -412,8 +420,9 @@ export class ChunkingGenerator extends BaseGenerator<'chunks'> {
                     currentStart += overlapStart;
                     currentChunk = overlapText + actualSep + part;
                 } else {
-                    currentStart = absoluteOffset;
-                    currentChunk = part;
+                    const lead = whole ? part.length - part.trimStart().length : 0;
+                    currentStart = absoluteOffset + lead;
+                    currentChunk = part.slice(lead);
                 }
             }
             absoluteOffset += part.length + actualSep.length;
@@ -1003,7 +1012,7 @@ export class ChunkingGenerator extends BaseGenerator<'chunks'> {
      * `String.prototype.split` gives (its captures and empty matches are its own to reproduce), so that
      * path lists them as before.
      */
-    private *sentencesOf(text: string): Generator<string> {
+    private *sentencesOf(text: string, keepGaps = false): Generator<string> {
         if (this.isCustomRegex) {
             const userRegex = this.chunkConfig.sentenceBoundaryRegex;
             const regex = typeof userRegex === 'string' ? new RegExp(userRegex, 'g') : userRegex;
@@ -1043,14 +1052,15 @@ export class ChunkingGenerator extends BaseGenerator<'chunks'> {
                 }
 
                 found++;
-                yield text.substring(start, pos + 1).trim();
+                const sentence = text.substring(start, pos + 1);
+                yield keepGaps ? sentence : sentence.trim();
                 start = pos + 1;
             }
         }
 
         if (start < text.length) {
-            const remaining = text.substring(start).trim();
-            if (remaining) { found++; yield remaining; }
+            const remaining = keepGaps ? text.substring(start).trimEnd() : text.substring(start).trim();
+            if (remaining.trim()) { found++; yield remaining; }
         }
 
         if (found === 0) yield text;
