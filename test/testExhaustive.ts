@@ -8,6 +8,7 @@ import { OfficeParser } from '../src/OfficeParser';
 import { scaledMs, withinTime } from './helpers/timing';
 import { digestOf, docxTemplateCases } from './helpers/docxTemplateCases';
 import { testUnicodeChunks } from './generator/unicodeChunks';
+import { testChunkSourceOffsets } from './generator/chunkOffsets';
 import { testBrotliGuard } from './security/brotliGuard';
 import { testChartContainersMarkdownRtf, testChartTableCopies, testChartTextRepeats, testNativePdfChartLines, testNativePdfChartRoom, testChartScriptBubbles, testChartTextLines, testChartTextRepeatsProperty, testChartDefinitionListOnNode, testChartCopyBound, testChartCopyBoundProperty, testChartTextWeights, testChartLineCopies, testNativePdfChartTextCopies, testChartLineOnNode, testChartLineOnNodeOrder, testChartLookupLinear, testChartsInEpub, testEpubChartCopies, testChartsInCsvReported, testChartsWithoutData, randomOf, writtenText, chartScriptConfigs } from './parser/chartWriters';
 import { testUndecodablePictures, testNativePdfPictureSignatures, testRtfPictureSignatures, testTiffPicturesRefused, testMetafileBitmaps, testNativePdfLinePictures, testNativePdfEquationsReported, testOdfChartBlankPoints } from './parser/picturesAndLines';
@@ -17506,6 +17507,7 @@ async function runTests(): Promise<void> {
         ['PDF text on fills', testPdfTextOnFills],
         ['PDF running headers and footers', testPdfRunningHeadersFooters],
         ['Unicode chunk boundaries', testUnicodeChunks],
+        ['Chunk offsets are source offsets', testChunkSourceOffsets],
         ['Brotli decoder with a known flaw avoided', testBrotliGuard],
         ['PDF items match their own glyphs', testPdfItemsMatchTheirOwnGlyphs],
         ['PDF tab-mapped spaces', testPdfTabMappedSpaces],
