@@ -1859,6 +1859,38 @@ async function testXlsxCellValueText(): Promise<FeatureTest[]> {
 }
 
 /**
+ * A paragraph numbered through its style (Word's List Number and List Bullet, python-docx's
+ * `style='List Number'`) is a list item, as Word shows it. It read as a plain paragraph, its number
+ * or bullet lost. A heading style with numbering stays a heading.
+ */
+async function testDocxStyleNumbering(): Promise<FeatureTest[]> {
+    const results: FeatureTest[] = [];
+    const fflate = require('fflate');
+    const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const numbered = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>';
+    const para = (style: string, text: string) => `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const docx = Buffer.from(fflate.zipSync({
+        'word/document.xml': fflate.strToU8(`<w:document xmlns:w="${W}"><w:body>${para('Heading1', 'Steps')}${para('ListNumber', 'one')}${para('ListNumber', 'two')}${para('ListNumber', 'three')}</w:body></w:document>`),
+        'word/styles.xml': fflate.strToU8(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="ListNumber">${numbered}</w:style><w:style w:type="paragraph" w:styleId="Heading1">${numbered}</w:style></w:styles>`),
+        'word/numbering.xml': fflate.strToU8(`<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`),
+    }));
+    try {
+        const ast: any = await OfficeParser.parseOffice(docx, { fileType: 'docx' } as any);
+        const md = (await ast.to('markdown')).value as string;
+        const ok = /1\. one\s+2\. two\s+3\. three/.test(md) && /^# Steps/m.test(md);
+        results.push({
+            category: 'Word Style Numbering',
+            feature: 'Paragraphs numbered through their style are list items',
+            fileType: 'docx',
+            result: { status: ok ? 'PASS' : 'FAIL', expected: '# Steps / 1. one / 2. two / 3. three', actual: md.slice(0, 200), details: 'List Number style with w:numPr' }
+        });
+    } catch (e: any) {
+        results.push({ category: 'Word Style Numbering', feature: 'Paragraphs numbered through their style are list items', fileType: 'docx', result: { status: 'FAIL', expected: 'parsed', actual: String(e?.message ?? e), details: '' } });
+    }
+    return results;
+}
+
+/**
  * A workbook whose SpreadsheetML elements carry a prefix (`<x:row>`, as the .NET Open XML SDK writes
  * them) reads as the same workbook unprefixed: its tabs, shared and rich strings, styles, comments,
  * merges, links, hidden rows, columns and sheets, page setup and chart sheets. It read as one empty
@@ -2007,6 +2039,9 @@ async function testFile(ext: string): Promise<FeatureTest[]> {
             results.push(...await testXlsxInlineStrings());
             results.push(...await testXlsxCellValueText());
             results.push(...await testXlsxPrefixedParts());
+        }
+        if (ext === 'docx') {
+            results.push(...await testDocxStyleNumbering());
         }
 
         // Load baseline if available
@@ -3531,6 +3566,9 @@ async function runSingleFileTest(ext: string) {
         textValidation.push(...await testXlsxInlineStrings());
         textValidation.push(...await testXlsxCellValueText());
         textValidation.push(...await testXlsxPrefixedParts());
+    }
+    if (ext === 'docx') {
+        textValidation.push(...await testDocxStyleNumbering());
     }
     const textPassed = textValidation.filter(t => t.result.status === 'PASS').length;
     const textFailed = textValidation.filter(t => t.result.status === 'FAIL').length;
