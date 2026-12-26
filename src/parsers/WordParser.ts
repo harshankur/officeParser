@@ -168,8 +168,11 @@ function legacyFormField(begin: Element): { field: 'FORMCHECKBOX' | 'FORMDROPDOW
     return { field: 'FORMDROPDOWN', text: entries[chosen]?.getAttribute("w:val") ?? '' };
 }
 
-/** A text box's content, which the text box's own blocks are parsed from (see ownFirst). */
-const TEXT_BOX: ReadonlySet<string> = new Set(['w:txbxContent', 'txbxContent']);
+/**
+ * What a run holds whose own pictures and note references are read where it stands, not as the run's (see
+ * ownFirst): a text box's content, parsed as blocks, and ruby, of runs.
+ */
+const READ_APART: ReadonlySet<string> = new Set(['w:txbxContent', 'txbxContent', 'w:ruby']);
 
 /** An element's own child of a local name (`wp:anchor` or `anchor`, whatever its prefix). */
 const childNamed = (el: Element, local: string): Element | undefined => {
@@ -522,10 +525,10 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
     };
 
     /**
-     * The first `tag` in `element` outside the text boxes it draws: parsing a text box's paragraphs reads
-     * what those hold, and a run finding a text box's picture or note reference as its own showed it twice.
+     * The first `tag` in `element` outside the text boxes it draws and its ruby: parsing a text box's paragraphs
+     * or a ruby's runs reads what those hold, and a run finding their picture or note reference as its own showed it twice.
      */
-    const ownFirst = (element: Element, tag: string): Element | undefined => getOutermostElements(element, tag, TEXT_BOX)[0];
+    const ownFirst = (element: Element, tag: string): Element | undefined => getOutermostElements(element, tag, READ_APART)[0];
 
     /** Whether content control `sdt` is set to show its placeholder (`w:showingPlcHdr`, unless switched off). */
     const showsPlaceholder = (sdt: Element): boolean => {
@@ -1396,6 +1399,32 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
                 showLegacyForm(field);
             }
         };
+        /**
+         * Ruby: the base text, then its reading in parentheses, as plain text writes ruby. Each holds runs,
+         * read as the paragraph's are. (Out of processChildNode, as fieldCharacter is.)
+         */
+        const readRuby = (ruby: Element, formatting: TextFormatting, prompt: boolean, depth: number): void => {
+            const read = (part: string): void => {
+                for (const child of Array.from(getChildElements(ruby, part)[0]?.childNodes ?? [])) processChildNode(child, depth);
+            };
+            const parenthesis = (character: string) => ({ type: 'text', text: character, formatting, ...(prompt ? { metadata: { placeholder: true } } : {}) } as OfficeContentNode);
+            read("w:rubyBase");
+            // The reading's parenthesis goes before its content: kept only when there is some.
+            const before = text;
+            const open = parenthesis('(');
+            const openAt = children.push(open) - 1;
+            text = '';
+            read("w:rt");
+            if (children.slice(openAt + 1).some(node => node.text)) {
+                if (!prompt) text = `(${text})`;
+                children.push(parenthesis(')'));
+            } else {
+                // No reading: its parenthesis goes, and a note or comment placed in it stays.
+                children.splice(openAt, 1);
+                for (const list of ['notes', 'comments'] as const) for (const node of open[list] ?? []) attach(node, list);
+            }
+            text = before + text;
+        };
         // The page fields (PAGE, NUMPAGES) whose results are being read, innermost last: their text is
         // the number when the file was saved, marked so that each page can show its own.
         // (With the format the field's switch writes its number in, `PAGE \* roman`.)
@@ -1539,6 +1568,9 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
                         if (!prompt) text += '-';
                         children.push({ type: 'text', text: '-', formatting, ...(prompt ? { metadata: { placeholder: true } } : {}) } as OfficeContentNode);
                     }
+                    else if (child.tagName === "w:ruby") {
+                        readRuby(child, formatting, prompt, depth + 1);
+                    }
                     // Break nodes
                     else if (child.tagName === "w:br"
                             || child.tagName === "br"
@@ -1601,7 +1633,7 @@ export const parseWord = async (buffer: Buffer, config: FullOfficeParserConfig, 
                 pushNodes(runNode.childNodes);
                 while (pendingDrawing.length) {
                     const item = pendingDrawing.pop()!;
-                    if (!isElement(item) || TEXT_BOX.has(item.nodeName)) continue;
+                    if (!isElement(item) || READ_APART.has(item.nodeName)) continue;
                     // (An embedded object, `w:object`, too: its preview picture is what it shows.)
                     if (item.nodeName === 'w:drawing' || item.nodeName === 'drawing' || item.nodeName === 'w:pict' || item.nodeName === 'pict' || item.nodeName === 'w:object' || item.nodeName === 'object') runDrawings.push(item);
                     else if (isAlternateContent(item)) pushNodes(resolveAlternateContent(item));

@@ -16092,6 +16092,50 @@ async function testOdtFormControls(): Promise<void> {
 }
 
 /**
+ * Ruby in a Word document (`w:ruby`, a reading printed over its base text) reads as the base, then the
+ * reading in parentheses, as the ODT reader reads `text:ruby`. Both the reading and its base were dropped.
+ */
+async function testDocxRuby(): Promise<void> {
+    const { r, relsOf, rel, part, docx, parse, texts } = ooxmlHelpers();
+    // (Word stores the reading, `w:rt`, before its base.)
+    const ruby = (base: string, reading: string) => `<w:r><w:rPr><w:b/></w:rPr><w:ruby><w:rubyPr><w:lid w:val="ja-JP"/></w:rubyPr><w:rt>${reading}</w:rt><w:rubyBase>${base}</w:rubyBase></w:ruby></w:r>`;
+    for (const [body, expected] of [
+        [ruby(r('東京'), r('とうきょう')) + r('へ行く'), '東京(とうきょう)へ行く'],
+        [ruby(r('東') + r('京'), `<w:ins>${r('とう')}</w:ins>${r('きょう')}<w:del>${r('DELETED')}</w:del>`), '東京(とうきょう)'],
+        [ruby(ruby(r('a'), r('b')), r('c')), 'a(b)(c)'],
+        // No reading, no parentheses.
+        [ruby(r('東京'), ''), '東京'],
+        [ruby(r('東京'), r('')), '東京'],
+    ]) assert.strictEqual((await parse(docx(`<w:p>${body}</w:p>`))).ast.content[0].text, expected, `DOCX: ruby reads ${expected}`);
+
+    // A note, a comment and a picture in ruby are read once, where they stand, and a note in a reading of no text is kept.
+    const note = (id: number) => `<w:r><w:footnoteReference w:id="${id}"/></w:r>`;
+    const comment = '<w:r><w:commentReference w:id="4"/></w:r>';
+    const picture = '<w:r><w:drawing><wp:inline><a:graphic><a:graphicData><a:blip r:embed="rId1"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const { ast } = await parse(docx(`<w:p>${ruby(r('base') + note(1) + comment + picture, note(2) + r('reading'))}${ruby(r('bare'), note(3))}</w:p>`, {
+        'word/_rels/document.xml.rels': relsOf(rel('rId1', 'image', 'media/logo.png')),
+        'word/media/logo.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        'word/comments.xml': part('comments', `<w:comment w:id="4" w:author="A"><w:p>${r('COMMENT')}</w:p></w:comment>`),
+        'word/footnotes.xml': part('footnotes', [1, 2, 3].map(id => `<w:footnote w:id="${id}"><w:p>${r(`NOTE ${id}`)}</w:p></w:footnote>`).join('')),
+    }), { extractAttachments: true });
+    const nodes = ast.content[0].children!;
+    assert.deepStrictEqual(texts(nodes), [['text', 'base'], ['image', ''], ['text', '('], ['text', 'reading'], ['text', ')'], ['text', 'bare']], 'DOCX: ruby is read into the paragraph\'s nodes');
+    assert.deepStrictEqual(nodes.map(node => (node.notes ?? []).map(n => n.text)), [['NOTE 1'], [], ['NOTE 2'], [], [], ['NOTE 3']], 'DOCX: each note in ruby is read once');
+    assert.deepStrictEqual(nodes.map(node => (node.comments ?? []).map(n => n.text)), [['COMMENT'], [], [], [], [], []], 'DOCX: a comment in ruby is read once');
+    assert.ok(nodes[2].formatting?.bold && nodes[4].formatting?.bold, 'DOCX: the parentheses are in the formatting of the run holding the ruby');
+
+    // Ruby in a content control's prompt is part of the prompt: left out with it, or written with it.
+    const prompt = ruby(r('氏名'), r('しめい'));
+    const form = await parse(docx(`<w:p>${r('Name: ')}<w:sdt><w:sdtPr><w:placeholder><w:docPart w:val="P"/></w:placeholder><w:showingPlcHdr/></w:sdtPr><w:sdtContent>${prompt}</w:sdtContent></w:sdt></w:p>`, {
+        'word/glossary/document.xml': part('glossaryDocument', `<w:docParts><w:docPart><w:docPartPr><w:name w:val="P"/></w:docPartPr><w:docPartBody><w:p>${prompt}</w:p></w:docPartBody></w:docPart></w:docParts>`),
+    }));
+    assert.strictEqual(form.ast.content[0].text, 'Name: ', 'DOCX: ruby in a prompt is not the paragraph\'s text');
+    for (const [includePlaceholderText, expected] of [[false, 'Name:'], [true, 'Name: 氏名(しめい)']] as const) {
+        assert.strictEqual(String((await form.ast.to('text', { includePlaceholderText } as any)).value).trim(), expected, `DOCX: ruby in a prompt, includePlaceholderText ${includePlaceholderText}`);
+    }
+}
+
+/**
  * DOCX reading, from the OOXML review before 8.1.0: chunks that cannot be read, chunks in notes, comments
  * and headers (each part's ids its own relationships), text boxes and SmartArt read as blocks of their own,
  * and alternate content read from the branch the reader understands.
@@ -17378,6 +17422,7 @@ async function runTests(): Promise<void> {
         ['Second review', testSecondReview],
         ['Image links', testImageLinks],
         ['DOCX reading review', testDocxReadingReview],
+        ['DOCX ruby', testDocxRuby],
         ['DOCX legacy form fields', testDocxLegacyFormFields],
         ['ODT form controls', testOdtFormControls],
         ['HTML', testHtml],
