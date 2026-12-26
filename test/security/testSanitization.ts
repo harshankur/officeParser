@@ -3774,6 +3774,12 @@ async function parserHardeningTests() {
     let deepLinksError: any;
     try { await OfficeParser.parseOffice(docxOf(`<w:p>${'<w:hyperlink w:anchor="a">'.repeat(513)}<w:r><w:t>x</w:t></w:r>${'</w:hyperlink>'.repeat(513)}</w:p>`), { fileType: 'docx', onWarning: () => {} } as any); } catch (e) { deepLinksError = e; }
     check('docx: hyperlinks nested past the 512-level bound are a nesting error', deepLinksError?.officeIssue?.code === 'MAX_NESTING_DEPTH_EXCEEDED', String(deepLinksError));
+    const nestedRuby = (levels: number) => docxOf(`<w:p>${'<w:r><w:ruby><w:rubyBase>'.repeat(levels)}<w:r><w:t>x</w:t></w:r>${'</w:rubyBase></w:ruby></w:r>'.repeat(levels)}</w:p>`);
+    const rubyAtBound = await parseQuiet(nestedRuby(512), 'docx');
+    check('docx: ruby nested at the 512-level bound parses', !rubyAtBound.error, String(rubyAtBound.error));
+    let deepRubyError: any;
+    try { await OfficeParser.parseOffice(nestedRuby(513), { fileType: 'docx', onWarning: () => {} } as any); } catch (e) { deepRubyError = e; }
+    check('docx: ruby nested past the 512-level bound is a nesting error', deepRubyError?.officeIssue?.code === 'MAX_NESTING_DEPTH_EXCEEDED', String(deepRubyError));
     let deepTablesError: any;
     try { await OfficeParser.parseOffice(docxOf(`${'<w:tbl><w:tr><w:tc>'.repeat(5000)}<w:p><w:r><w:t>x</w:t></w:r></w:p>${'</w:tc></w:tr></w:tbl>'.repeat(5000)}`), { fileType: 'docx', onWarning: () => {} } as any); } catch (e) { deepTablesError = e; }
     check('docx: tables nested past what the stack holds are a nesting error', deepTablesError?.officeIssue?.code === 'MAX_NESTING_DEPTH_EXCEEDED', String(deepTablesError));
