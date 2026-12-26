@@ -6712,6 +6712,76 @@ async function testExcelRelationshipsByPartPath(): Promise<void> {
 }
 
 /**
+ * A workbook's worksheets, comments and pictures are read whatever their writer calls their parts. Only Excel's own
+ * names were read, so a worksheet called `Sheet1.xml` was left out, and so were openpyxl's comments
+ * (`xl/comments/comment1.xml`), and the first part of each kind, and its tenth, by the .NET Open XML SDK before
+ * 2.7.2 (`sheet.xml`, `sheeta.xml`).
+ */
+async function testExcelPartNames(): Promise<void> {
+    const relsOf = (part: string) => part.replace(/[^/]+$/, '_rels/$&.rels');
+    /** A worksheet with a comment, a picture and a chart, another worksheet, and a chart sheet: the first four in the parts given (under `xl/`). */
+    const workbook = ([first, second, comments, drawing]: string[], extra: Record<string, string> = {}) => sheetParts.zip({
+        '[Content_Types].xml': sheetParts.types,
+        'xl/workbook.xml': sheetParts.workbook([['One', 'rId1'], ['Two', 'rId2'], ['Three', 'rId3']]),
+        'xl/_rels/workbook.xml.rels': sheetParts.rels([['rId1', 'worksheet', first], ['rId2', 'worksheet', second], ['rId3', 'chartsheet', 'chartsheets/sheet1.xml']]),
+        [`xl/${first}`]: sheetParts.worksheet(['one'], '<drawing r:id="rId1"/>'),
+        [`xl/${relsOf(first)}`]: sheetParts.rels([['rId1', 'drawing', `/xl/${drawing}`], ['rId2', 'comments', `/xl/${comments}`]]),
+        [`xl/${comments}`]: '<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>A</author></authors><commentList><comment ref="A1" authorId="0"><text><t>NOTE</t></text></comment></commentList></comments>',
+        [`xl/${second}`]: sheetParts.worksheet(['two']),
+        'xl/chartsheets/sheet1.xml': sheetParts.chartsheet(),
+        'xl/chartsheets/_rels/sheet1.xml.rels': sheetParts.rels([['rId1', 'drawing', '../drawings/drawing2.xml']]),
+        [`xl/${drawing}`]: sheetParts.drawing(sheetParts.picture('rId1', 'PIC') + sheetParts.frame('rId2')),
+        [`xl/${relsOf(drawing)}`]: sheetParts.rels([['rId1', 'image', '../media/image1.png'], ['rId2', 'chart', '../charts/chart1.xml']]),
+        'xl/drawings/drawing2.xml': sheetParts.drawing(sheetParts.frame('rId1')),
+        'xl/drawings/_rels/drawing2.xml.rels': sheetParts.rels([['rId1', 'chart', '../charts/chart2.xml']]),
+        'xl/charts/chart1.xml': sheetParts.chart('A'),
+        'xl/charts/chart2.xml': sheetParts.chart('B'),
+        'xl/media/image1.png': sheetParts.png,
+        ...extra,
+    });
+    const read = async (xlsx: Buffer, extractAttachments: boolean, maxUncompressedBytes?: number) => {
+        const warnings: string[] = [];
+        const ast = await OfficeParser.parseOffice(xlsx, { fileType: 'xlsx', extractAttachments, decompressionLimits: { maxUncompressedBytes }, onWarning: (w: any) => warnings.push(`${w.code} ${w.details?.part}`) } as any) as OfficeParserAST;
+        return { shape: sheetParts.shape(ast), warnings };
+    };
+    const everyPart = {
+        shape: [['One', undefined, ['row:one+comment', 'image:image1.png/PIC', 'chart:chart1.xml']], ['Two', undefined, ['row:two']], ['Three', undefined, ['chart:chart2.xml']]],
+        warnings: [],
+    };
+
+    const capital = ['worksheets/Sheet1.xml', 'worksheets/Sheet2.xml', 'comments/comment1.xml', 'drawings/drawing1.xml'];
+    for (const names of [
+        ['worksheets/sheet1.xml', 'worksheets/sheet2.xml', 'comments1.xml', 'drawings/drawing1.xml'],
+        ['worksheets/sheet.xml', 'worksheets/sheeta.xml', 'comments.xml', 'drawings/drawing.xml'],
+        capital,
+        ['worksheets/orders.xml', 'tables/totals.data', 'commentsa.xml', 'drawings/drawinga.xml'],
+        ['comments/orders.xml', 'drawings/totals.xml', 'comments/comment1.xml', 'drawings/drawing1.xml'],
+    ]) {
+        assert.deepStrictEqual(await read(workbook(names), true), everyPart, `every part is read: ${names}`);
+        assert.deepStrictEqual(await read(workbook(names), false), {
+            shape: [['One', undefined, ['row:one+comment']], ['Two', undefined, ['row:two']]],
+            warnings: ['CONTENT_PART_NOT_READ 2 charts, the first xl/charts/chart1.xml'],
+        }, `the worksheets are read, and the charts reported: ${names}`);
+    }
+
+    // A tab whose target is written loosely takes no part another tab names: this worksheet's, not the chart sheet's.
+    const loose = { 'xl/_rels/workbook.xml.rels': sheetParts.rels([['rId1', 'worksheet', 'chartsheets/Sheet1.xml'], ['rId2', 'worksheet', capital[1]], ['rId3', 'chartsheet', 'chartsheets/sheet1.xml']]) };
+    assert.deepStrictEqual(await read(workbook(capital, loose), true), everyPart, 'each tab has its own part');
+
+    // Of the worksheets' folder, only the worksheets are read, and inflated: not a sort map, nor a part whose
+    // name differs from a worksheet's only in case. What they inflate to counts with the rest.
+    const padded = (xml: string, bytes: number) => xml.replace(/<\/[^<]+$/, ' '.repeat(bytes) + '$&');
+    const { shape } = await read(workbook(capital, {
+        'xl/worksheets/wsSortMap1.xml': padded('<?xml version="1.0"?><worksheetSortMap xmlns="http://schemas.microsoft.com/office/excel/2006/main"></worksheetSortMap>', 20_000),
+        'xl/worksheets/SHEET1.xml': sheetParts.worksheet(['copy']),
+        'xl/commentsBackup/comment1.xml': padded('<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"></comments>', 20_000),
+    }), false, 20_000);
+    assert.deepStrictEqual(shape.map(([name]) => name), ['One', 'Two'], 'only the worksheets are read as sheets');
+    const large = workbook([capital[0], 'worksheets/sheet2.xml', ...capital.slice(2)], { 'xl/worksheets/Sheet1.xml': padded(sheetParts.worksheet(['one']), 10_000), 'xl/worksheets/sheet2.xml': padded(sheetParts.worksheet(['two']), 10_000) });
+    await assert.rejects(read(large, false, 20_000), (e: any) => e.officeIssue?.code === 'ZIP_SIZE_LIMIT_EXCEEDED', 'the worksheets count against the size limit with the rest');
+}
+
+/**
  * A relationship whose target names its part other than to the letter of the spec still finds the part, as
  * in v8.7.0: a target written from the package root (`xl/worksheets/sheet1.xml`), one missing its `../`
  * (`comments1.xml`, `charts/chart1.xml`), a bare file name, or a folder or file name in another case
@@ -17395,6 +17465,7 @@ async function runTests(): Promise<void> {
         ['ExcelSheetOrder', testExcelSheetOrder],
         ['ExcelChartSheetKeepsWorksheetIdentity', testExcelChartSheetKeepsWorksheetIdentity],
         ['ExcelRelationshipsByPartPath', testExcelRelationshipsByPartPath],
+        ['ExcelPartNames', testExcelPartNames],
         ['ExcelRelationshipTargetsNotToTheLetter', testExcelRelationshipTargetsNotToTheLetter],
         ['ExcelFallbackTakesOnlyItsKind', testExcelFallbackTakesOnlyItsKind],
         ['ExcelFallbackNeverTakesNamedPart', testExcelFallbackNeverTakesNamedPart],

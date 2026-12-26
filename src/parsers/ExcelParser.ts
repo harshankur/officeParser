@@ -33,7 +33,7 @@ import { documentBytesOf, REPEATED_CELL_CHARACTERS_PER_BYTE, TABLE_CELLS_PER_BYT
 import { chargeRawContent, decodeXmlEntities, getChildElements, getElementsByTagName, parseOfficeMetadata, parseOOXMLAppProperties, parseOOXMLCustomProperties, parseXmlString, takeNodes } from '../utils/xmlUtils.js';
 import { MAX_COL_SPAN, MAX_ROW_SPAN } from '../utils/numberUtils.js';
 import { BUILTIN_NUMBER_FORMATS, BUILTIN_OTHER_FORMATS, excelShownText } from '../utils/excelFormat.js';
-import { extractFiles, findRequiredPart, resolvePartPath } from '../utils/zipUtils.js';
+import { extractFiles, findRequiredPart, maxUncompressedBytesOf, resolvePartPath } from '../utils/zipUtils.js';
 import { columnLetters, inRanges, shiftFormula } from '../utils/sheetUtils.js';
 
 /** The folder of a package part, with its trailing slash (`xl/worksheets/` for `xl/worksheets/sheet1.xml`). */
@@ -147,7 +147,7 @@ const chartsDrawingsName = <F extends { path: string }>(chartFiles: F[], drawing
     const inChartsFolder = chartFiles.filter(f => /^xl\/charts\/chart\d+\.xml$/.test(f.path));
     const named = new Set<string>();
     for (const rels of drawingRels) {
-        if (!/^xl\/drawings\/_rels\/drawing\d+\.xml\.rels$/.test(rels.path)) continue;
+        if (!/^xl\/drawings\/_rels\/[^/]+\.xml\.rels$/.test(rels.path)) continue;
         let relationships: PartRelationship[];
         try { relationships = relationshipsOf(rels); } catch { return inChartsFolder; }
         for (const rel of relationships) {
@@ -677,7 +677,7 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
     checkAbortSignal(config.abortSignal);
 
     const sheetsRegex = /xl\/worksheets\/sheet\d+.xml/g;
-    const drawingsRegex = /xl\/drawings\/drawing\d+.xml/g;
+    const drawingsRegex = /xl\/drawings\/[^/]+\.xml/g;
     const chartsRegex = /xl\/charts\/chart\d+.xml/g;
     const stringsFilePath = 'xl/sharedStrings.xml';
     const mediaFileRegex = /xl\/media\/.*/;
@@ -686,8 +686,9 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
     const appPropsFileRegex = /docProps\/app\.xml/;
 
     const relsRegex = /xl\/worksheets\/_rels\/sheet\d+\.xml\.rels/g;
-    const drawingRelsRegex = /xl\/drawings\/_rels\/drawing\d+\.xml\.rels/g;
-    const commentsRegex = /xl\/comments\d+\.xml/g;
+    const drawingRelsRegex = /xl\/drawings\/_rels\/[^/]+\.xml\.rels/g;
+    // Excel's `xl/comments1.xml`, openpyxl's `xl/comments/comment1.xml`, an older .NET Open XML SDK's `xl/comments.xml`.
+    const commentsRegex = /xl\/comments(?:[^/]*|\/[^/]+)\.xml/g;
     // Chart sheets (a chart moved to a sheet of its own) and their relationships, read only to place
     // their charts, so only when charts are read at all.
     const chartSheetsRegex = /^xl\/chartsheets\/sheet\d+\.xml$/;
@@ -727,12 +728,6 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
     // Date serials count from 1900 unless the workbook uses the 1904 date system
     const date1904 = /<(?:\w+:)?workbookPr\b[^>]*\bdate1904=["'](?:1|true)["']/.test(workbookFile.content.toString());
 
-    // Worksheets, by contrast, are not guaranteed: a workbook holding only chartsheets is
-    // valid and simply has no cell text to extract. Warn rather than fail, so the caller can
-    // tell "nothing to read here" from "we read nothing".
-    if (!files.some(file => !!file.path.match(sheetsRegex)))
-        logWarning(OfficeWarningType.NO_WORKSHEETS_FOUND, config);
-
     // The package's parts by path (a scan of all of them per sheet and per relationship took sheets x
     // parts), and the comments parts already attached: each is read, and its comments attached, once
     // (to the first sheet naming it). Read again for each relationship naming it, one comments part of
@@ -743,6 +738,7 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
 
     /** What the sheet loop below reads a part as: a worksheet, a chart sheet, or neither. */
     const sheetKindOf = (path: string): 'worksheet' | 'chartsheet' | undefined =>
+        namedWorksheets.has(path) ? 'worksheet' :
         path.match(mediaFileRegex) || path === stringsFilePath || path === 'xl/styles.xml' || path.match(drawingsRegex) ||
             path.match(chartsRegex) || path.match(relsRegex) || path.match(drawingRelsRegex) ? undefined
             : path.match(sheetsRegex) ? 'worksheet' : chartSheetsRegex.test(path) ? 'chartsheet' : undefined;
@@ -775,6 +771,48 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
     };
     const workbookRelsFile = files.find(f => f.path === 'xl/_rels/workbook.xml.rels');
 
+    // The workbook's relationships its tabs name. One that cannot be read names nothing here, and fails where the tabs are read.
+    const readable = (file: (typeof files)[number]): PartRelationship[] => { try { return relationshipsOf(file); } catch { return []; } };
+    const tabRelationships: { source: string; rel: PartRelationship }[] = [];
+    if (workbookRelsFile) {
+        let tabIds: Set<string | null>;
+        try { tabIds = new Set(getElementsByTagName(workbookXmlOf(), "sheet").map(sheet => sheet.getAttribute("r:id"))); } catch { tabIds = new Set(); }
+        for (const rel of readable(workbookRelsFile)) {
+            if (rel.Id && rel.Target && tabIds.has(rel.Id)) tabRelationships.push({ source: 'xl/workbook.xml', rel });
+        }
+    }
+
+    // The worksheets under other names than Excel's (older versions of the .NET Open XML SDK call the first
+    // one `sheet.xml`), inflated second, with their relationships: only the tabs tell them from the
+    // archive's other parts.
+    const namedWorksheets = new Set<string>();
+    const locateWorksheet = partLocator(partPaths, tabRelationships);
+    for (const { rel } of tabRelationships) {
+        const path = rel.Type?.endsWith('/worksheet') ? locateWorksheet('xl/', rel, 'xl/worksheets/') : undefined;
+        if (path !== undefined && sheetKindOf(path) === undefined) namedWorksheets.add(path);
+    }
+    const namedRels = new Set(Array.from(namedWorksheets, relsOf));
+    const unread = (path: string): boolean => !fileByPath.has(path) && (namedWorksheets.has(path) || namedRels.has(path));
+    if (partPaths.some(unread)) {
+        const inflatedBytes = files.reduce((total, f) => total + f.content.length, 0);
+        const namedFiles = await extractFiles(
+            buffer,
+            unread,
+            { ...config.decompressionLimits, maxUncompressedBytes: Math.max(0, maxUncompressedBytesOf(config.decompressionLimits) - inflatedBytes) },
+            config
+        );
+        for (const f of namedFiles) {
+            files.push(f);
+            if (!fileByPath.has(f.path)) fileByPath.set(f.path, f);
+        }
+    }
+
+    // Worksheets are not guaranteed: a workbook holding only chartsheets is
+    // valid and simply has no cell text to extract. Warn rather than fail, so the caller can
+    // tell "nothing to read here" from "we read nothing".
+    if (!files.some(file => sheetKindOf(file.path) === 'worksheet'))
+        logWarning(OfficeWarningType.NO_WORKSHEETS_FOUND, config);
+
     // The relationships the readers below look a part up for, each with the part holding it (see
     // partLocator), by each reader's own test: the workbook's that its tabs name, a sheet's drawing and
     // comments, a chart sheet's drawing, a drawing's pictures and charts. A hyperlink, a sheet's
@@ -782,20 +820,13 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
     // part from a fallback. Read only where a reader reads them, so no part is parsed or charged that
     // was not before; one that cannot be read names nothing here and fails where it is read, as before.
     const locatePart = partLocator(partPaths, (function* () {
-        const read = (file: (typeof files)[number]): PartRelationship[] => { try { return relationshipsOf(file); } catch { return []; } };
-        if (workbookRelsFile) {
-            let tabIds: Set<string | null>;
-            try { tabIds = new Set(getElementsByTagName(workbookXmlOf(), "sheet").map(sheet => sheet.getAttribute("r:id"))); } catch { tabIds = new Set(); }
-            for (const rel of read(workbookRelsFile)) {
-                if (rel.Id && rel.Target && tabIds.has(rel.Id)) yield { source: 'xl/workbook.xml', rel };
-            }
-        }
+        yield* tabRelationships;
         for (const file of files) {
             const kind = sheetKindOf(file.path);
             if (kind === undefined) {
                 if (!config.extractAttachments || !file.path.match(drawingRelsRegex)) continue;
                 const source = partOfRels(file.path);
-                for (const rel of read(file)) {
+                for (const rel of readable(file)) {
                     if (rel.Id && rel.Target && (rel.Target.includes('media/') || rel.Type?.includes('chart'))) yield { source, rel };
                 }
                 continue;
@@ -804,7 +835,7 @@ export const parseExcel = async (buffer: Buffer, config: FullOfficeParserConfig)
             if (!relsFile) continue;
             // These type tests mirror the readers' own below (the sheet loop's worksheet and chart sheet
             // relationships, the drawing readers' media and chart tests) and must change with them.
-            for (const rel of read(relsFile)) {
+            for (const rel of readable(relsFile)) {
                 const type = rel.Type;
                 if (!rel.Id || !rel.Target || !type) continue;
                 if (kind === 'chartsheet' ? type.endsWith('/drawing')
